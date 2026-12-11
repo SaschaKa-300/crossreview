@@ -1,5 +1,6 @@
 import os from 'node:os';
 import fs from 'node:fs';
+import path from 'node:path';
 import pty from 'node-pty';
 import { cleanEnv, defaultShell, agentLaunchScript } from './env.js';
 
@@ -11,21 +12,44 @@ const SCROLLBACK_BYTES = 400_000;
  */
 export class TerminalManager {
   constructor() {
-    this.terms = new Map(); // id -> { proc, buffer, clients:Set, cols, rows, cwd, command, exited }
+    this.terms = new Map(); // id -> { proc, buffer, clients:Set, cols, rows, cwd, command, exited, transcript }
+    // Save output to disk every few seconds so threads can be reopened and searched later.
+    this.flusher = setInterval(() => this.flushAll(), 5000);
+    this.flusher.unref?.();
+  }
+
+  flush(t) {
+    if (!t.transcript || !t.dirty) return;
+    t.dirty = false;
+    try {
+      fs.mkdirSync(path.dirname(t.transcript), { recursive: true });
+      fs.writeFileSync(t.transcript, t.buffer);
+    } catch {}
+  }
+
+  flushAll() {
+    for (const t of this.terms.values()) this.flush(t);
   }
 
   shell() {
     return defaultShell();
   }
 
-  ensure(id, { command, cwd, cols = 100, rows = 30, name }) {
+  ensure(id, { command, cwd, cols = 100, rows = 30, name, transcript, env: extraEnv }) {
     const existing = this.terms.get(id);
     if (existing && !existing.exited) return existing;
-    return this.start(id, { command, cwd, cols, rows, name });
+    return this.start(id, { command, cwd, cols, rows, name, transcript, env: extraEnv });
   }
 
-  start(id, { command, cwd, cols = 100, rows = 30, name }) {
+  start(id, { command, cwd, cols = 100, rows = 30, name, transcript, env: extraEnv = {} }) {
     this.kill(id);
+    let previous = '';
+    if (transcript) {
+      try { previous = fs.readFileSync(transcript, 'utf8'); } catch {}
+      // Leave any full-screen mode, push the old screen into scrollback, then mark the restart,
+      // so the new session draws on a clean screen while the old output stays scrollable.
+      if (previous) previous += `\x1b[?1049l\x1b[0m${'\r\n'.repeat(rows)}\x1b[90m──── session restarted ${new Date().toLocaleString()} ────\x1b[0m\r\n`;
+    }
     const shell = this.shell();
     const dir = cwd && fs.existsSync(cwd) ? cwd : os.homedir();
     // Run the agent CLI inside an interactive login shell so PATH, nvm, aliases etc. match
@@ -33,14 +57,15 @@ export class TerminalManager {
     const args = command
       ? ['-l', '-i', '-c', `${agentLaunchScript(command, name || id)}; exec ${shell} -l -i`]
       : ['-l', '-i'];
-    const env = cleanEnv();
+    const env = cleanEnv(extraEnv);
     const proc = pty.spawn(shell, args, { name: 'xterm-256color', cols, rows, cwd: dir, env });
-    const term = { id, proc, buffer: '', total: 0, mark: null, clients: new Set(), cols, rows, cwd: dir, command, exited: false, lastOutput: Date.now() };
+    const term = { id, proc, buffer: previous, total: previous.length, transcript, dirty: !!previous, mark: null, clients: new Set(), cols, rows, cwd: dir, command, exited: false, lastOutput: Date.now() };
     proc.onData((data) => {
       term.buffer += data;
       term.total += data.length;
       if (term.buffer.length > SCROLLBACK_BYTES) term.buffer = term.buffer.slice(-SCROLLBACK_BYTES);
       term.lastOutput = Date.now();
+      term.dirty = true;
       for (const c of term.clients) if (c.readyState === 1) c.send(JSON.stringify({ type: 'output', id, data }));
     });
     proc.onExit(({ exitCode }) => {
@@ -98,6 +123,7 @@ export class TerminalManager {
   kill(id) {
     const t = this.terms.get(id);
     if (!t) return;
+    this.flush(t);
     try { t.proc.kill(); } catch {}
     this.terms.delete(id);
   }

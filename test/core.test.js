@@ -71,3 +71,16 @@ test('review and feedback prompts', async () => {
   // review folder is excluded from git when workspace root is itself a repo
   assert.ok(!fs.existsSync(path.join(root, '.git')) || fs.readFileSync(path.join(root, '.git/info/exclude'), 'utf8').includes('.workbench/'));
 });
+
+test('usage: codex rollout and claude status line files', async () => {
+  const { usageFor } = await import('../server/usage.js');
+  const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-codex-'));
+  const dir = path.join(codexHome, 'sessions/2026/12/11');
+  fs.mkdirSync(dir, { recursive: true });
+  const future = Math.floor(Date.now() / 1000) + 3600;
+  fs.writeFileSync(path.join(dir, 'rollout-a.jsonl'), JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 30, window_minutes: 300, resets_at: future }, secondary: { used_percent: 90, window_minutes: 10080, resets_at: future } } } }) + '\n');
+  process.env.CODEX_HOME = codexHome;
+  const u = usageFor([{ id: 'codex', name: 'Codex', command: 'codex' }, { id: 'agy', name: 'Antigravity', command: 'agy' }]);
+  assert.deepEqual(u.codex.windows.map((w) => [w.label, w.leftPct]), [['5h', 70], ['week', 10]]);
+  assert.equal(u.agy.available, false);
+});

@@ -3,43 +3,63 @@ import path from 'node:path';
 import { CONFIG_DIR, expandHome } from './config.js';
 import { repoStatus, fullDiff, isInside } from './git.js';
 
-const LOOP_PATH = path.join(CONFIG_DIR, 'loop.json');
+const THREADS_PATH = path.join(CONFIG_DIR, 'threads.json');
 
-function newTaskId() {
+function newId() {
   const d = new Date();
   const pad = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  const rand = Math.random().toString(36).slice(2, 6);
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}-${rand}`;
 }
 
-export function freshLoop(prev = {}) {
+/**
+ * A thread is one piece of work in one repo ("*" = all repos): its own three agent terminals,
+ * its own dev / reviewers and its own review rounds. `root` is the folder its agents run in;
+ * review files go in `<root>/.workbench/<thread id>/`.
+ */
+export function newThread({ repo = '*', root, title = '', prev = {} } = {}) {
+  const id = newId();
   return {
-    taskId: newTaskId(),
-    title: '',
+    id,
+    taskId: id,
+    repo,
+    root,
+    title,
     dev: prev.dev || 'claude',
     reviewers: prev.reviewers || ['codex'],
-    repos: [], // repo paths in scope; empty = every repo with changes
+    repos: [],
     round: 1,
     phase: 'implementing', // implementing | reviewing | fixing
     history: [],
+    archived: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
   };
 }
 
-export function loadLoop() {
+/** Kept for tests and older callers: a fresh loop is a fresh thread. */
+export function freshLoop(prev = {}, root = prev.root) {
+  return newThread({ repo: prev.repo || '*', root, prev });
+}
+
+export function loadThreads() {
   try {
-    return JSON.parse(fs.readFileSync(LOOP_PATH, 'utf8'));
+    return JSON.parse(fs.readFileSync(THREADS_PATH, 'utf8'));
   } catch {
-    return freshLoop();
+    return {};
   }
 }
 
-export function saveLoop(loop) {
+export function saveThreads(threads) {
   fs.mkdirSync(CONFIG_DIR, { recursive: true });
-  fs.writeFileSync(LOOP_PATH, JSON.stringify(loop, null, 2));
+  const tmp = THREADS_PATH + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(threads, null, 2));
+  fs.renameSync(tmp, THREADS_PATH);
 }
 
 /** Folder where review files and diff snapshots live. Kept out of git via .git/info/exclude. */
 export function workDir(cfg, loop) {
-  const root = path.resolve(expandHome(cfg.workspaceRoot || '~'));
+  const root = path.resolve(expandHome(loop.root || cfg.workspaceRoot || '~'));
   const dir = path.join(root, '.workbench', loop.taskId);
   fs.mkdirSync(dir, { recursive: true });
   const exclude = path.join(root, '.git', 'info', 'exclude');

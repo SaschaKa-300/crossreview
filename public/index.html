@@ -12,8 +12,14 @@
 </head>
 <body>
   <header id="topbar">
-    <div class="brand"><img src="/icon.svg" alt="" /> Workbench</div>
-    <input id="task-title" placeholder="What are you building? (task name, optional)" spellcheck="false" />
+    <div id="repo-switch" title="Switch repo (⌃⇧O)">
+      <span id="repo-logo" class="logo"></span>
+      <span id="repo-name"></span>
+      <span id="repo-branch"></span>
+      <span class="caret">▾</span>
+    </div>
+    <div id="repo-menu" class="hidden"></div>
+    <input id="task-title" placeholder="Name this thread…" spellcheck="false" />
     <div id="round-badge" title="Review round"></div>
     <div class="spacer"></div>
     <button id="btn-layout" class="ghost" title="Toggle layout: columns / focus active pane (Alt+0)">▥</button>
@@ -23,10 +29,18 @@
   <main id="main">
     <aside id="sidebar">
       <div class="tabs">
+        <button data-tab="threads">Threads</button>
         <button data-tab="files" class="active">Files</button>
         <button data-tab="changes">Changes <span id="changes-count" class="count"></span></button>
         <div class="spacer"></div>
         <button id="btn-add-repo" class="ghost small" title="Add a repo folder">+ repo</button>
+      </div>
+      <div id="tab-threads" class="tab-body hidden">
+        <div class="thread-search">
+          <input id="thread-q" placeholder="Search threads, prompts, reviews, output…" spellcheck="false" />
+          <label class="check"><input type="checkbox" id="thread-all" /> all repos</label>
+        </div>
+        <div id="thread-list"></div>
       </div>
       <div id="tab-files" class="tab-body">
         <input id="tree-filter" placeholder="Filter open folders…" spellcheck="false" />
@@ -40,6 +54,7 @@
     <div id="resizer"></div>
 
     <section id="workspace">
+      <div id="thread-tabs"></div>
       <div id="panes"></div>
       <div id="loopbar">
         <div class="loop-row">
@@ -50,7 +65,7 @@
           <div id="rev-pick" class="chips"></div>
           <div class="spacer"></div>
           <div id="review-status" class="chips"></div>
-          <button id="btn-new-task" class="ghost small" title="Start a new task and reset the round counter">New task</button>
+          <button id="btn-new-task" class="ghost small" title="Start a new thread in this repo">+ New thread</button>
         </div>
         <div class="loop-row">
           <input id="custom-line" placeholder="Optional custom line added to the next prompt (e.g. “focus on the auth flow”)" spellcheck="false" />

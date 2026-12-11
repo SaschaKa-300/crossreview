@@ -5,9 +5,18 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
 
 ![layout](docs/screenshot.png)
 
+- **Repos and threads.** Switch repos from the top left. Each repo gets its own color and logo (emoji, an uploaded
+  image, or the logo/favicon found in the repo), and the header bar takes on the repo's color so you always know where
+  you are. Inside a repo you can run several **threads** side by side as tabs. Each thread has its own three agent
+  terminals, its own dev and reviewers, and its own round counter.
+- **Searchable thread history.** The Threads tab searches thread names, your custom prompt lines, review files and
+  everything the agents printed. Closed threads stay there and reopen with their old output.
 - **Three real terminals.** Each agent runs its actual CLI (`claude`, `codex`, `agy`) in a PTY inside your login shell, so
   auth, slash commands, permissions and keybindings behave exactly as in your normal terminal. Terminals keep running
-  when you reload or close the tab.
+  when you reload the tab or switch threads.
+- **Plan limits left.** Pane headers show how much of the 5-hour and weekly limit is left for Claude Code (from its
+  status line data, Pro/Max/Ultra plans, after its first reply) and Codex (from its session files). Antigravity does
+  not expose its limits, so it shows "limits —".
 - **Multi-repo file tree.** Click a file or folder to insert its path into the active agent (`@path` for Claude and
   Antigravity, a plain path for Codex), or drag it onto any agent. ⌥-click or 👁 opens the file read-only.
 - **Changes per repo.** Lists every file that differs from what you last pushed (uncommitted edits *and* local commits),
@@ -64,6 +73,9 @@ before it goes out.
 | --- | --- |
 | `⌃⇧R` | Request review |
 | `⌃⇧F` | Send reviews to dev |
+| `⌃⇧O` | Switch repo |
+| `⌃⇧T` | New thread |
+| `⌃⇧H` | Search thread history |
 | `⌥1` `⌥2` `⌥3` | Focus agent 1/2/3 |
 | `⌥0` | Toggle focus layout (active pane large, others narrow) |
 | `Esc` | Close viewer / dialog |
@@ -98,10 +110,14 @@ Everything is editable in ⚙ Settings (or `~/.agent-workbench/config.json`):
 - Push/deploy commands run in the repo folder through your login shell, so anything that works in your terminal works
   here.
 
-## Where review files go
+## Where things are stored
 
-`<workspaceRoot>/.workbench/<task-id>/round-N-review-<agent>.md`, plus a `round-N.diff` snapshot. If the workspace
-root is a git repo, `.workbench/` is added to `.git/info/exclude`, so it never shows up in your diffs. If an agent's
+- Review files: `<repo>/.workbench/<thread-id>/round-N-review-<agent>.md`, plus a `round-N.diff` snapshot.
+  `.workbench/` is added to the repo's `.git/info/exclude`, so it never shows up in your diffs.
+- Threads: `~/.agent-workbench/threads.json`. Terminal transcripts: `~/.agent-workbench/transcripts/`.
+- Claude Code panes are started with `--settings` pointing to a small status line script that records the plan-limit
+  numbers and then runs your own status line, so your Claude footer looks the same. Turn it off with
+  `"trackUsage": false` in the config. If an agent's
 sandbox won't let it write there, the grab-from-terminal fallback still works.
 
 ## Security

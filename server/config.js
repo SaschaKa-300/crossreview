@@ -31,7 +31,7 @@ export const DEFAULT_CONFIG = {
   port: 4777,
   // Default working directory for the agent terminals. Usually the folder that holds your repos.
   workspaceRoot: '~/Projects',
-  // Repos shown in the sidebar. Leave empty to auto-discover git repos directly under workspaceRoot.
+  // Extra repos and per-repo settings. Git repos directly under workspaceRoot are added automatically.
   repos: [
     // { "name": "api", "path": "~/Projects/api", "push": "git push", "deploy": "npm run deploy" }
   ],
@@ -80,6 +80,13 @@ export function saveConfig(cfg) {
   fs.renameSync(tmp, CONFIG_PATH);
 }
 
+const PALETTE = ['#e5484d', '#f76b15', '#ffc53d', '#46a758', '#12a594', '#0090ff', '#3e63dd', '#8e4ec6', '#d6409f', '#a18072'];
+export function autoColor(name) {
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return PALETTE[h % PALETTE.length];
+}
+
 /** Resolve the repo list: configured repos, or git repos found directly under workspaceRoot. */
 export function resolveRepos(cfg) {
   const list = [];
@@ -93,17 +100,22 @@ export function resolveRepos(cfg) {
       path: abs,
       push: r.push ?? cfg.defaultPush,
       deploy: r.deploy ?? cfg.defaultDeploy,
+      color: r.color || autoColor(r.name || path.basename(abs)),
+      logo: r.logo || '',
       exists: fs.existsSync(abs),
     });
   };
-  for (const r of cfg.repos || []) add(r);
-  if (!cfg.repos || cfg.repos.length === 0) {
+  const hidden = new Set((cfg.repos || []).filter((r) => r.hidden).map((r) => path.resolve(expandHome(r.path))));
+  for (const r of cfg.repos || []) if (!r.hidden) add(r);
+  // Git repos directly inside the workspace root are always picked up, so new clones just appear.
+  if (cfg.autoDiscover !== false) {
     const root = path.resolve(expandHome(cfg.workspaceRoot || '~'));
-    if (fs.existsSync(path.join(root, '.git'))) add({ path: root });
+    const consider = (p) => { if (!hidden.has(p)) add({ path: p }); };
+    if (fs.existsSync(path.join(root, '.git'))) consider(root);
     try {
       for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
         if (ent.isDirectory() && !ent.name.startsWith('.') && fs.existsSync(path.join(root, ent.name, '.git'))) {
-          add({ path: path.join(root, ent.name) });
+          consider(path.join(root, ent.name));
         }
       }
     } catch {}

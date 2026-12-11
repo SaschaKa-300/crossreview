@@ -19,6 +19,8 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 async function api(method, url, body) {
+  // Every request carries the current thread; endpoints that don't care ignore it.
+  if (S.thread) url += (url.includes('?') ? '&' : '?') + 't=' + encodeURIComponent(S.thread);
   const res = await fetch(url, {
     method,
     headers: { 'Content-Type': 'application/json', 'X-Workbench': '1' },
@@ -51,20 +53,31 @@ const S = {
   changes: [], // per repo status
   changeIndex: new Map(), // abs path -> status letter
   activeId: localStorage.getItem('aw.active') || null,
+  repo: localStorage.getItem('aw.repo') || '*', // current repo: its path, or "*" for all repos
+  thread: null, // current thread id
+  threads: [], // open (not archived) threads of the current repo
+  running: {}, // thread id -> last terminal output time
+  usage: {},
   panes: {}, // id -> { term, fit, el, marker }
-  ws: null,
+  sock: null,
 };
+const termId = (agentId) => `${S.thread}|${agentId}`;
+const paneFor = (tid) => {
+  const i = String(tid).lastIndexOf('|');
+  return tid.slice(0, i) === S.thread ? S.panes[tid.slice(i + 1)] : null;
+};
+const currentRepo = () => S.repos.find((r) => r.path === S.repo) || null;
 
 // ---------------------------------------------------------------- websocket
 function connect() {
   const ws = new WebSocket(`ws://${location.host}/ws`);
-  S.ws = ws;
+  S.sock = ws;
   ws.onopen = () => {
     for (const id of Object.keys(S.panes)) attachPane(id);
   };
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
-    const pane = S.panes[msg.id];
+    const pane = msg.id ? paneFor(msg.id) : null;
     switch (msg.type) {
       case 'replay':
         if (pane) {
@@ -81,15 +94,24 @@ function connect() {
         if (pane) pane.term.write('', () => { pane.marker?.dispose(); pane.marker = pane.term.registerMarker(0); });
         break;
       case 'output':
-        if (pane) { pane.term.write(msg.data); markBusy(msg.id); }
+        if (pane) { pane.term.write(msg.data); markBusy(msg.id.slice(msg.id.lastIndexOf('|') + 1)); }
         break;
       case 'exit':
         if (pane) pane.term.write(`\r\n\x1b[90m[process exited with code ${msg.exitCode}. Use ↻ to restart]\x1b[0m\r\n`);
         break;
-      case 'loop':
-        S.loop = msg.loop;
-        renderLoop();
+      case 'thread': {
+        const t = msg.thread;
+        if (t.id === S.thread) { S.loop = t; renderLoop(); }
+        if (t.repo === S.repo) {
+          const i = S.threads.findIndex((x) => x.id === t.id);
+          if (t.archived) { if (i >= 0) S.threads.splice(i, 1); }
+          else if (i >= 0) S.threads[i] = t;
+          else S.threads.push(t);
+          renderThreadTabs();
+        }
+        if (!$('#tab-threads').classList.contains('hidden')) loadThreadList();
         break;
+      }
       case 'job':
       case 'job-output':
         onJobMessage(msg);
@@ -101,7 +123,7 @@ function connect() {
   };
   ws.onclose = () => setTimeout(connect, 1000);
 }
-const send = (msg) => S.ws?.readyState === 1 && S.ws.send(JSON.stringify(msg));
+const send = (msg) => S.sock?.readyState === 1 && S.sock.send(JSON.stringify(msg));
 
 // ---------------------------------------------------------------- panes
 const busyTimers = {};
@@ -151,14 +173,14 @@ function buildPanes() {
     term.loadAddon(fit);
     term.loadAddon(new WebLinksAddon());
     term.open(body);
-    term.onData((data) => send({ type: 'input', id: agent.id, data }));
+    term.onData((data) => send({ type: 'input', id: termId(agent.id), data }));
     term.textarea?.addEventListener('focus', () => setActive(agent.id, false));
     const pane = { term, fit, el, marker: null };
     S.panes[agent.id] = pane;
 
     new ResizeObserver(debounce(() => {
       try { fit.fit(); } catch {}
-      send({ type: 'resize', id: agent.id, cols: term.cols, rows: term.rows });
+      send({ type: 'resize', id: termId(agent.id), cols: term.cols, rows: term.rows });
     }, 60)).observe(body);
 
     el.addEventListener('mousedown', () => setActive(agent.id, false));
@@ -172,7 +194,7 @@ function buildPanes() {
       e.preventDefault();
       insertPath(agent.id, p);
     });
-    if (S.ws?.readyState === 1) attachPane(agent.id);
+    if (S.sock?.readyState === 1) attachPane(agent.id);
   }
   setActive(S.activeId, false);
   renderRoles();
@@ -182,12 +204,12 @@ function attachPane(id) {
   const p = S.panes[id];
   if (!p) return;
   try { p.fit.fit(); } catch {}
-  send({ type: 'attach', id, cols: p.term.cols, rows: p.term.rows });
+  send({ type: 'attach', id: termId(id), cols: p.term.cols, rows: p.term.rows });
 }
 
 async function restartPane(id, shellOnly = false) {
   const p = S.panes[id];
-  await api('POST', `/api/terminal/${id}/restart`, { shellOnly, cols: p.term.cols, rows: p.term.rows });
+  await api('POST', '/api/terminal/restart', { id: termId(id), shellOnly, cols: p.term.cols, rows: p.term.rows });
   p.term.focus();
 }
 
@@ -212,7 +234,7 @@ function insertPath(agentId, absPath) {
   let p = relTo(agent.cwd, absPath);
   if (/\s/.test(p)) p = `"${p}"`;
   const text = `${agent.pathPrefix || ''}${p} `;
-  send({ type: 'input', id: agentId, data: `\x1b[200~${text}\x1b[201~` });
+  send({ type: 'input', id: termId(agentId), data: `\x1b[200~${text}\x1b[201~` });
   setActive(agentId);
   toast(`→ ${agent.name}: ${text.trim()}`);
 }
@@ -306,10 +328,14 @@ function renderTree() {
     tree.append(h('div', { class: 'empty' }, `No repos found in ${S.config.workspaceRoot}. Use “+ repo” to add one, or set workspaceRoot in Settings.`));
     return;
   }
-  for (const r of S.repos) {
+  const cur = currentRepo();
+  if (cur && !expanded.has(cur.path)) { expanded.add(cur.path); saveExpanded(); }
+  const ordered = cur ? [cur, ...S.repos.filter((r) => r !== cur)] : S.repos;
+  ordered.forEach((r, i) => {
+    if (cur && i === 1) tree.append(h('div', { class: 'group-label' }, 'Other repos'));
     const ch = S.changes.find((c) => c.path === r.path);
     tree.append(fileNode({ name: r.name, path: r.path, dir: true }, 0, { root: true, branch: ch?.branch || '' }));
-  }
+  });
 }
 
 function applyFilter() {
@@ -344,6 +370,7 @@ async function refreshChanges() {
     }
   }
   $('#changes-count').textContent = total || '';
+  if (S.repo !== '*') $('#repo-branch').textContent = S.changes.find((c) => c.path === S.repo)?.branch ? `⎇ ${S.changes.find((c) => c.path === S.repo).branch}` : '';
   renderChanges();
   recolorTree();
   for (const root of document.querySelectorAll('#tree > .tnode > .node.root')) {
@@ -356,8 +383,9 @@ function renderChanges() {
   const box = $('#changes');
   const openState = JSON.parse(localStorage.getItem('aw.repoOpen') || '{}');
   box.innerHTML = '';
-  const sorted = [...S.changes].sort((a, b) => (b.files?.length || 0) - (a.files?.length || 0));
-  for (const r of sorted) {
+  const sorted = [...S.changes].sort((a, b) => (b.path === S.repo) - (a.path === S.repo) || (b.files?.length || 0) - (a.files?.length || 0));
+  sorted.forEach((r, i) => { if (S.repo !== '*' && i === 1) box.append(h('div', { class: 'group-label' }, 'Other repos')); renderRepoCard(r); });
+  function renderRepoCard(r) {
     const n = r.files?.length || 0;
     const card = h('div', { class: 'repo-card' },
       h('div', { class: 'repo-head' },
@@ -395,6 +423,7 @@ function renderChanges() {
     box.append(card);
     void openState;
   }
+  void 0;
   if (!S.changes.length) box.append(h('div', { class: 'empty' }, 'No repos configured.'));
 }
 
@@ -508,7 +537,7 @@ function renderLoop() {
 async function updateLoop(patch) {
   Object.assign(S.loop, patch);
   renderLoop();
-  S.loop = await api('POST', '/api/loop', patch);
+  S.loop = await api('PATCH', `/api/threads/${S.thread}`, patch);
   renderLoop();
 }
 
@@ -619,13 +648,11 @@ function roundDialog() {
   });
 }
 
-function newTask() {
-  const input = h('input', { placeholder: 'Task name (optional)', value: '' });
-  modal({
-    title: 'Start a new task',
-    body: [h('div', {}, 'Resets the round counter. Dev and reviewer choices are kept.'), field('Task', input)],
-    actions: [{ label: 'Cancel' }, { label: 'Start', class: 'primary', onClick: async () => { S.loop = await api('POST', '/api/loop/new', { title: input.value }); renderLoop(); } }],
-  });
+async function newThread(title = '') {
+  const t = await api('POST', '/api/threads', { repo: S.repo, title });
+  if (!S.threads.some((x) => x.id === t.id)) S.threads.push(t);
+  await selectThread(t.id);
+  $('#task-title').focus();
 }
 
 // ---------------------------------------------------------------- jobs
@@ -685,18 +712,71 @@ function commitDialog(repo) {
   });
 }
 
+const REPO_COLORS = ['#e5484d', '#f76b15', '#ffc53d', '#46a758', '#12a594', '#0090ff', '#3e63dd', '#8e4ec6', '#d6409f', '#a18072', '#6e7781', '#1f2937'];
+
 function repoSettings(repo) {
   const name = h('input', { value: repo.name });
   const push = h('input', { value: repo.push || '', placeholder: 'git push' });
   const deploy = h('input', { value: repo.deploy || '', placeholder: 'e.g. npm run deploy, vercel --prod, fly deploy' });
+  let color = repo.color;
+  let logo = repo.logo || '';
+  const preview = h('span');
+  const colorInput = h('input', { type: 'color', value: color, style: { width: '36px', height: '28px', padding: '0 2px' } });
+  const swatches = h('div', { class: 'swatches' });
+  const emoji = h('input', { placeholder: 'emoji, e.g. 🚀', value: /^(data:|https?:)/.test(logo) ? '' : logo, style: { width: '130px' } });
+  const file = h('input', { type: 'file', accept: 'image/*', class: 'hidden' });
+  const redraw = () => {
+    preview.replaceChildren(logoEl({ ...repo, color, logo, detectedLogo: !logo && repo.detectedLogo }, 'lg'));
+    swatches.replaceChildren(...REPO_COLORS.map((c) => h('span', { class: `swatch ${c === color ? 'on' : ''}`, style: { background: c }, onclick: () => { color = c; colorInput.value = c; redraw(); } })), colorInput);
+  };
+  colorInput.oninput = () => { color = colorInput.value; redraw(); };
+  emoji.oninput = () => { logo = emoji.value.trim(); redraw(); };
+  file.onchange = async () => {
+    const f = file.files[0];
+    if (!f) return;
+    logo = await shrinkImage(f, 96);
+    emoji.value = '';
+    redraw();
+  };
+  redraw();
   modal({
-    title: `Repo settings · ${repo.path}`,
-    body: [field('Name', name), field('Push command', push, 'runs in the repo folder via your login shell'), field('Deploy command', deploy)],
-    actions: [
-      { label: 'Remove from workbench', class: 'danger', onClick: () => api('PATCH', '/api/repos', { path: repo.path, remove: true }) },
-      { label: 'Cancel' },
-      { label: 'Save', class: 'primary', onClick: () => api('PATCH', '/api/repos', { path: repo.path, name: name.value, push: push.value, deploy: deploy.value }) },
+    title: `Repo settings · ${repo.path.replace(/^\/Users\/[^/]+/, '~')}`,
+    body: [
+      h('div', { class: 'logo-edit' }, preview,
+        h('div', { class: 'field', style: { flex: 1 } }, h('span', {}, 'Logo'),
+          h('div', { class: 'logo-edit' }, emoji,
+            h('button', { onclick: () => file.click() }, 'Upload image…'),
+            h('button', { class: 'ghost', onclick: () => { logo = ''; emoji.value = ''; redraw(); } }, repo.detectedLogo ? 'Use logo found in repo' : 'Use initial'),
+            file))),
+      h('div', { class: 'field' }, h('span', {}, 'Color', h('span', { class: 'help' }, ' · tints the header bar while you are in this repo')), swatches),
+      field('Name', name),
+      field('Push command', push, 'runs in the repo folder via your login shell'),
+      field('Deploy command', deploy),
     ],
+    actions: [
+      { label: 'Hide from workbench', class: 'danger', onClick: () => api('PATCH', '/api/repos', { path: repo.path, remove: true }) },
+      { label: 'Cancel' },
+      { label: 'Save', class: 'primary', onClick: () => api('PATCH', '/api/repos', { path: repo.path, name: name.value, push: push.value, deploy: deploy.value, color, logo }) },
+    ],
+  });
+}
+
+/** Downscale an uploaded logo to a small PNG data URL so it fits in the config file. */
+function shrinkImage(fileObj, size) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(fileObj);
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, size / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.width * scale));
+      c.height = Math.max(1, Math.round(img.height * scale));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      resolve(c.toDataURL('image/png'));
+    };
+    img.onerror = reject;
+    img.src = url;
   });
 }
 
@@ -806,41 +886,257 @@ function settingsDialog() {
 }
 
 // ---------------------------------------------------------------- boot
-async function reloadState() {
+async function reloadState({ rebuild = false } = {}) {
   const st = await api('GET', '/api/state');
   const agentsChanged = JSON.stringify(st.agents.map((a) => [a.id, a.name, a.color, a.cwd])) !== JSON.stringify(S.agents.map((a) => [a.id, a.name, a.color, a.cwd]));
-  const reposChanged = JSON.stringify(st.repos.map((r) => r.path)) !== JSON.stringify(S.repos.map((r) => r.path));
+  const reposChanged = JSON.stringify(st.repos.map((r) => [r.path, r.name, r.color, r.logo])) !== JSON.stringify(S.repos.map((r) => [r.path, r.name, r.color, r.logo]));
   S.config = st.config;
   S.configPath = st.configPath;
   S.defaultPrompts = st.defaultPrompts;
   S.agents = st.agents;
   S.repos = st.repos;
-  S.loop = st.loop;
-  if (agentsChanged) buildPanes();
+  S.running = st.running || {};
+  if (st.thread) S.loop = st.thread;
+  if (S.repo !== '*' && !S.repos.some((r) => r.path === S.repo)) { await selectRepo('*'); return; }
+  if (agentsChanged || rebuild) buildPanes();
   else for (const a of S.agents) { const p = S.panes[a.id]; if (p) $('.pname', p.el).textContent = a.name; }
+  applyRepoTheme();
   await refreshChanges();
-  if (reposChanged || !$('#tree').children.length) renderTree();
+  if (reposChanged || rebuild || !$('#tree').children.length) renderTree();
   renderLoop();
+  renderThreadTabs();
+  renderUsage();
   for (const j of st.jobs || []) if (!jobEls[j.id]) onJobMessage({ type: 'job', job: j });
+}
+
+// ---------------------------------------------------------------- repos & threads
+function logoEl(repo, size = '') {
+  const el = h('span', { class: `logo ${size}`, style: { background: repo?.color || '#3a4352' } });
+  if (!repo) { el.textContent = '∗'; return el; }
+  const logo = repo.logo || '';
+  if (/^(data:|https?:)/.test(logo)) { el.style.background = 'transparent'; el.append(h('img', { src: logo, alt: '' })); }
+  else if (logo) { el.style.background = 'transparent'; el.textContent = logo; }
+  else if (repo.detectedLogo) {
+    el.style.background = 'transparent';
+    const img = h('img', { src: `/api/repo-logo?repo=${encodeURIComponent(repo.path)}`, alt: '' });
+    img.onerror = () => { img.remove(); el.style.background = repo.color; el.textContent = repo.name[0]?.toUpperCase() || '?'; };
+    el.append(img);
+  } else el.textContent = repo.name[0]?.toUpperCase() || '?';
+  return el;
+}
+
+function readableOn(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
+  if (!m) return '#fff';
+  const n = parseInt(m[1], 16);
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  return (0.299 * r + 0.587 * g + 0.114 * b) > 160 ? '#111' : '#fff';
+}
+
+function applyRepoTheme() {
+  const repo = currentRepo();
+  document.body.classList.toggle('tinted', !!repo);
+  document.body.style.setProperty('--ws-color', repo?.color || '#6aa5ff');
+  document.body.style.setProperty('--ws-fg', readableOn(repo?.color));
+  const logo = $('#repo-logo');
+  logo.replaceWith(Object.assign(logoEl(repo), { id: 'repo-logo' }));
+  $('#repo-name').textContent = repo ? repo.name : 'All repos';
+  const ch = repo && S.changes.find((c) => c.path === repo.path);
+  $('#repo-branch').textContent = ch?.branch ? `⎇ ${ch.branch}` : '';
+  document.title = `${repo ? repo.name : 'All repos'} · Workbench`;
+  const meta = document.querySelector('meta[name=theme-color]');
+  if (meta) meta.content = repo?.color || '#111418';
+}
+
+async function selectRepo(key) {
+  $('#repo-menu').classList.add('hidden');
+  S.repo = key;
+  localStorage.setItem('aw.repo', key);
+  S.threads = (await api('GET', `/api/threads?repo=${encodeURIComponent(key)}`)).filter((t) => !t.archived);
+  const last = localStorage.getItem(`aw.thread.${key}`);
+  const pick = S.threads.find((t) => t.id === last) || S.threads[0];
+  if (pick) await selectThread(pick.id);
+  else await newThread();
+  if (!$('#tab-threads').classList.contains('hidden')) loadThreadList();
+}
+
+async function selectThread(id) {
+  if (id === S.thread && Object.keys(S.panes).length) return;
+  send({ type: 'detach' });
+  S.thread = id;
+  localStorage.setItem(`aw.thread.${S.repo}`, id);
+  S.loop = await api('GET', `/api/threads/${id}`);
+  if (S.loop.repo !== S.repo) {
+    // Opened from search in another repo.
+    S.repo = S.loop.repo;
+    localStorage.setItem('aw.repo', S.repo);
+    S.threads = (await api('GET', `/api/threads?repo=${encodeURIComponent(S.repo)}`)).filter((t) => !t.archived || t.id === id);
+  }
+  if (!S.threads.some((t) => t.id === id)) S.threads.unshift(S.loop);
+  S.loop.archived = false;
+  S.pendingTitle = null;
+  $('#task-title').value = S.loop.title || '';
+  await reloadState({ rebuild: true });
+}
+
+function renderThreadTabs() {
+  const bar = $('#thread-tabs');
+  bar.innerHTML = '';
+  const now = Date.now();
+  for (const t of S.threads) {
+    const dev = S.agents.find((a) => a.id === t.dev);
+    const live = S.running[t.id] && now - S.running[t.id] < 4000;
+    bar.append(h('div', { class: `ttab ${t.id === S.thread ? 'on' : ''}`, title: `${t.title || 'Untitled thread'}\nDev: ${dev?.name || t.dev} · round ${t.round} · ${t.phase}`, onclick: () => selectThread(t.id) },
+      h('span', { class: 'cdot', style: { width: '7px', height: '7px', borderRadius: '50%', background: dev?.color || '#888' } }),
+      h('span', { class: 'tt' }, t.title || 'Untitled thread'),
+      t.round > 1 || t.phase !== 'implementing' ? h('span', { class: 'tr' }, `R${t.round}`) : null,
+      live ? h('span', { class: 'live', title: 'Agents are producing output' }) : null,
+      h('button', { class: 'tx', title: 'Close thread (stops its agents; it stays in Threads history)', onclick: (e) => { e.stopPropagation(); closeThread(t.id); } }, '✕')));
+  }
+  bar.append(h('button', { class: 'ttab-new', title: 'New thread in this repo (⌃⇧T)', onclick: () => newThread() }, '+'));
+}
+
+async function closeThread(id) {
+  const idx = S.threads.findIndex((t) => t.id === id);
+  await api('PATCH', `/api/threads/${id}`, { archived: true });
+  S.threads = S.threads.filter((t) => t.id !== id);
+  if (id === S.thread) {
+    const next = S.threads[Math.min(idx, S.threads.length - 1)];
+    S.thread = null;
+    if (next) await selectThread(next.id); else await newThread();
+  } else renderThreadTabs();
+}
+
+function openRepoMenu() {
+  const menu = $('#repo-menu');
+  if (!menu.classList.contains('hidden')) { menu.classList.add('hidden'); return; }
+  menu.innerHTML = '';
+  const filter = h('input', { placeholder: 'Switch repo…', spellcheck: false });
+  const list = h('div');
+  const items = [{ path: '*', name: 'All repos', color: '#6aa5ff' }, ...S.repos];
+  let sel = 0;
+  const draw = () => {
+    list.innerHTML = '';
+    const q = filter.value.trim().toLowerCase();
+    const shown = items.filter((r) => !q || r.name.toLowerCase().includes(q));
+    sel = Math.min(sel, shown.length - 1);
+    shown.forEach((r, i) => {
+      const ch = S.changes.find((c) => c.path === r.path);
+      const n = r.path === '*' ? S.changes.reduce((a, c) => a + (c.files?.length || 0), 0) : ch?.files?.length || 0;
+      const live = Object.entries(S.running).some(([tid, at]) => Date.now() - at < 4000 && (S.allThreads?.[tid]?.repo === r.path));
+      const el = h('div', { class: `repo-item ${r.path === S.repo ? 'current' : ''} ${i === sel ? 'kbd' : ''}`, style: { '--c': r.color }, onclick: () => selectRepo(r.path) },
+        r.path === '*' ? logoEl(null) : logoEl(r),
+        h('div', { class: 'ri-main' },
+          h('span', { class: 'ri-name' }, r.name),
+          h('span', { class: 'ri-meta' }, r.path === '*' ? `${S.repos.length} repos` : [ch?.branch ? `⎇ ${ch.branch}` : '', n ? `${n} changed` : 'clean', ch?.ahead ? `↑${ch.ahead}` : ''].filter(Boolean).join(' · '))),
+        live ? h('span', { class: 'ri-live', title: 'Agents working' }) : null,
+        r.path !== '*' ? h('button', { class: 'ghost small', title: 'Logo, color, push & deploy', onclick: (e) => { e.stopPropagation(); menu.classList.add('hidden'); repoSettings(r); } }, '⚙') : null);
+      list.append(el);
+      el.dataset.key = r.path;
+    });
+    return shown;
+  };
+  filter.addEventListener('input', () => { sel = 0; draw(); });
+  filter.addEventListener('keydown', (e) => {
+    const shown = items.filter((r) => !filter.value.trim() || r.name.toLowerCase().includes(filter.value.trim().toLowerCase()));
+    if (e.key === 'ArrowDown') { sel = Math.min(sel + 1, shown.length - 1); draw(); e.preventDefault(); }
+    if (e.key === 'ArrowUp') { sel = Math.max(sel - 1, 0); draw(); e.preventDefault(); }
+    if (e.key === 'Enter' && shown[sel]) selectRepo(shown[sel].path);
+    if (e.key === 'Escape') menu.classList.add('hidden');
+  });
+  menu.append(filter, list, h('div', { class: 'menu-sep' }), h('div', { class: 'repo-item', onclick: () => { menu.classList.add('hidden'); addRepoDialog(); } }, h('span', { class: 'logo', style: { background: 'var(--bg3)' } }, '+'), 'Add a repo folder…'));
+  draw();
+  menu.classList.remove('hidden');
+  filter.focus();
+}
+
+let threadQueryTimer;
+async function loadThreadList() {
+  const q = $('#thread-q').value.trim();
+  const all = $('#thread-all').checked;
+  const url = `/api/threads?${all ? '' : `repo=${encodeURIComponent(S.repo)}&`}q=${encodeURIComponent(q)}`;
+  let list;
+  try { list = await api('GET', url); } catch (e) { return toast(e.message, 'err'); }
+  S.allThreads = Object.fromEntries(list.map((t) => [t.id, t]));
+  const box = $('#thread-list');
+  box.innerHTML = '';
+  if (!list.length) { box.append(h('div', { class: 'empty' }, q ? 'No thread mentions that.' : 'No threads yet.')); return; }
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const day = (ts) => {
+    const d = new Date(ts), now = new Date();
+    const diff = Math.floor((new Date(now.toDateString()) - new Date(d.toDateString())) / 864e5);
+    return diff === 0 ? 'Today' : diff === 1 ? 'Yesterday' : diff < 7 ? 'This week' : d.toLocaleDateString([], { month: 'long', year: 'numeric' });
+  };
+  let lastGroup = '';
+  for (const t of list) {
+    const g = day(t.updatedAt);
+    if (g !== lastGroup) { box.append(h('div', { class: 'group-label' }, g)); lastGroup = g; }
+    const repo = S.repos.find((r) => r.path === t.repo);
+    const dev = S.agents.find((a) => a.id === t.dev);
+    const snip = h('div', { class: 'th-snip' });
+    if (t.snippet && !t.titleMatch) {
+      snip.innerHTML = t.snippet.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])).replace(new RegExp(esc(q.replace(/[&<>]/g, '')), 'ig'), (m) => `<mark>${m}</mark>`);
+    }
+    box.append(h('div', { class: `th-item ${t.id === S.thread ? 'on' : ''} ${t.archived ? 'archived' : ''}`, style: { '--c': repo?.color || '#6aa5ff' }, onclick: () => selectThread(t.id) },
+      h('div', { class: 'th-title' }, all ? logoEl(repo, 'sm') : null, h('span', { class: 't' }, t.title || 'Untitled thread')),
+      h('div', { class: 'th-meta' }, [all ? (repo?.name || 'All repos') : '', `dev ${dev?.name || t.dev}`, `round ${t.round}`, t.archived ? 'closed' : 'open',
+        new Date(t.updatedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })].filter(Boolean).join(' · ')),
+      t.snippet && !t.titleMatch ? snip : null));
+  }
+}
+
+// ---------------------------------------------------------------- plan limits
+async function refreshUsage() {
+  try { S.usage = await api('GET', '/api/usage'); } catch { return; }
+  renderUsage();
+}
+function renderUsage() {
+  for (const a of S.agents) {
+    const p = S.panes[a.id];
+    if (!p) continue;
+    let box = $('.usage', p.el);
+    if (!box) { box = h('span', { class: 'usage' }); $('.pane-head .spacer', p.el).before(box); }
+    box.innerHTML = '';
+    const u = S.usage[a.id];
+    if (!u) continue;
+    if (!u.available) { box.append(h('span', { class: 'u na', title: u.reason }, 'limits —')); continue; }
+    const fmt = (ts) => {
+      if (!ts) return '';
+      const mins = Math.max(0, Math.round((ts - Date.now()) / 60000));
+      return mins < 60 ? `${mins} min` : mins < 48 * 60 ? `${Math.floor(mins / 60)} h ${mins % 60} min` : `${Math.round(mins / 1440)} days`;
+    };
+    for (const w of u.windows) {
+      const left = Math.round(w.leftPct);
+      const cls = left > 50 ? 'ok' : left > 20 ? 'mid' : 'low';
+      box.append(h('span', { class: `u ${cls}`, title: `${w.label === '5h' ? '5-hour' : w.label === 'week' ? 'Weekly' : w.label} limit: ${left}% left${w.resetsAt ? `, resets in ${fmt(w.resetsAt)}` : ''}\nAs of ${new Date(u.updatedAt).toLocaleTimeString()}` }, `${w.label === 'week' ? 'wk' : w.label} ${left}%`));
+    }
+  }
 }
 
 function wireUi() {
   for (const b of document.querySelectorAll('.tabs button[data-tab]')) {
     b.addEventListener('click', () => {
       for (const x of document.querySelectorAll('.tabs button[data-tab]')) x.classList.toggle('active', x === b);
-      $('#tab-files').classList.toggle('hidden', b.dataset.tab !== 'files');
-      $('#tab-changes').classList.toggle('hidden', b.dataset.tab !== 'changes');
+      for (const t of ['threads', 'files', 'changes']) $(`#tab-${t}`).classList.toggle('hidden', b.dataset.tab !== t);
+      localStorage.setItem('aw.tab', b.dataset.tab);
       if (b.dataset.tab === 'changes') refreshChanges();
+      if (b.dataset.tab === 'threads') { loadThreadList(); $('#thread-q').focus(); }
     });
   }
   $('#tree-filter').addEventListener('input', debounce(applyFilter, 120));
   $('#btn-add-repo').onclick = addRepoDialog;
   $('#btn-settings').onclick = settingsDialog;
+  $('#repo-switch').onclick = openRepoMenu;
+  document.addEventListener('mousedown', (e) => {
+    if (!e.target.closest('#repo-menu, #repo-switch')) $('#repo-menu').classList.add('hidden');
+  });
+  $('#thread-q').addEventListener('input', debounce(loadThreadList, 200));
+  $('#thread-all').onchange = loadThreadList;
   $('#btn-layout').onclick = () => toggleFocusLayout();
   $('#btn-review').onclick = () => guarded(requestReview);
   $('#btn-feedback').onclick = () => guarded(sendFeedback);
   $('#round-badge').onclick = roundDialog;
-  $('#btn-new-task').onclick = newTask;
+  $('#btn-new-task').onclick = () => newThread();
   $('#viewer-close').onclick = closeViewer;
   $('#viewer-insert').onclick = () => viewerPath && insertPath(S.activeId, viewerPath);
   $('#jobs-head').onclick = () => {
@@ -849,7 +1145,7 @@ function wireUi() {
   };
   const saveTitle = debounce(async () => {
     const title = S.pendingTitle;
-    await api('POST', '/api/loop', { title }).catch(() => {});
+    if (S.thread) await api('PATCH', `/api/threads/${S.thread}`, { title }).catch(() => {});
     if (S.pendingTitle === title) S.pendingTitle = null;
   }, 400);
   $('#task-title').addEventListener('input', (e) => { S.pendingTitle = e.target.value; saveTitle(); });
@@ -896,11 +1192,26 @@ function wireUi() {
     if (e.ctrlKey && e.shiftKey && !e.metaKey) {
       if (e.code === 'KeyR') { e.preventDefault(); e.stopPropagation(); guarded(requestReview); }
       if (e.code === 'KeyF') { e.preventDefault(); e.stopPropagation(); guarded(sendFeedback); }
+      if (e.code === 'KeyO') { e.preventDefault(); e.stopPropagation(); openRepoMenu(); }
+      if (e.code === 'KeyT') { e.preventDefault(); e.stopPropagation(); newThread(); }
+      if (e.code === 'KeyH') { e.preventDefault(); e.stopPropagation(); document.querySelector('.tabs button[data-tab="threads"]').click(); }
     }
   }, true);
 }
 
 wireUi();
-await reloadState();
+{
+  const st = await api('GET', '/api/state');
+  S.repos = st.repos;
+  if (S.repo !== '*' && !S.repos.some((r) => r.path === S.repo)) S.repo = '*';
+}
 connect();
+await selectRepo(S.repo);
+const savedTab = localStorage.getItem('aw.tab');
+if (savedTab && savedTab !== 'files') document.querySelector(`.tabs button[data-tab="${savedTab}"]`)?.click();
+refreshUsage();
 setInterval(refreshChanges, 4000);
+setInterval(refreshUsage, 30000);
+setInterval(async () => {
+  try { S.running = await api('GET', '/api/running'); renderThreadTabs(); } catch {}
+}, 5000);

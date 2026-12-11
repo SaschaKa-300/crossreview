@@ -5,18 +5,19 @@ import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
-import { loadConfig, saveConfig, resolveRepos, expandHome, CONFIG_PATH, DEFAULT_PROMPTS } from './config.js';
+import { loadConfig, saveConfig, resolveRepos, expandHome, CONFIG_PATH, CONFIG_DIR, DEFAULT_PROMPTS } from './config.js';
 import { TerminalManager } from './pty.js';
 import { repoStatus, fileDiff, isInside } from './git.js';
 import { JobRunner } from './jobs.js';
 import { resolveCommand, clearResolveCache, candidatesFor, inheritedAgentVars, summarizeVars } from './env.js';
-import { loadLoop, saveLoop, freshLoop, buildReviewPrompts, buildFeedbackPrompt, reviewStatus } from './loop.js';
+import { usageFor, kindOf, claudeLaunchExtras } from './usage.js';
+import { loadThreads, saveThreads, newThread, buildReviewPrompts, buildFeedbackPrompt, reviewStatus } from './loop.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 
 let cfg = loadConfig();
-let loop = loadLoop();
+let threads = loadThreads();
 const PORT = Number(process.env.PORT || cfg.port || 4777);
 const HOST = '127.0.0.1';
 
@@ -30,11 +31,54 @@ const jobs = new JobRunner(broadcast);
 
 const repos = () => resolveRepos(cfg);
 const workspaceRoot = () => path.resolve(expandHome(cfg.workspaceRoot || '~'));
-const agentCwd = (agent) => path.resolve(expandHome(agent?.cwd || cfg.workspaceRoot || '~'));
+// A repo space is one repo (key = its path) or "*" = all repos under the workspace root.
+// Each space holds any number of threads; each thread has its own three agent terminals
+// and its own review loop (dev, reviewers, rounds).
+function space(key = '*') {
+  if (key === '*') return { key, root: workspaceRoot(), repos: repos() };
+  const repo = repos().find((r) => r.path === key);
+  if (!repo) throw new Error('Unknown repo');
+  return { key, root: repo.path, repos: [repo], repo };
+}
+/** Context for one thread: its space plus the thread itself (which is also its loop state). */
+function ctxFor(threadId) {
+  const thread = threads[threadId];
+  if (!thread) throw new Error('Unknown thread');
+  const sp = space(thread.repo);
+  thread.root = sp.root;
+  return { ...sp, key: thread.id, repoKey: sp.key, thread };
+}
+const wsOf = (req) => ctxFor(String(req.query.t || req.body?.t || ''));
+const agentCwd = (agent, ws) => (ws.repoKey === '*' || ws.key === '*' ? path.resolve(expandHome(agent?.cwd || cfg.workspaceRoot || '~')) : ws.root);
+const termId = (ws, agentId) => `${ws.key}|${agentId}`;
+function parseTermId(id) {
+  const i = String(id).lastIndexOf('|');
+  return { key: id.slice(0, i), agentId: id.slice(i + 1) };
+}
+const loopFor = (ws) => ws.thread;
+const TRANSCRIPTS = path.join(CONFIG_DIR, 'transcripts');
+const transcriptPath = (threadId, agentId) => path.join(TRANSCRIPTS, `${threadId.replace(/[^\w-]/g, '_')}--${agentId}.log`);
+/** How to launch an agent: claude panes get a status line that reports plan limits to us. */
+function launchSpec(agent, ws, shellOnly = false) {
+  const spec = { command: shellOnly ? '' : agent?.command, name: agent?.name, cwd: agentCwd(agent, ws), transcript: transcriptPath(ws.key, agent?.id), env: {} };
+  if (!shellOnly && cfg.trackUsage !== false && kindOf(agent?.command) === 'claude') {
+    const x = claudeLaunchExtras();
+    spec.command += x.flags;
+    spec.env = x.env;
+  }
+  return spec;
+}
+function ensureAgent(ws, agentId, size = {}) {
+  return terms.ensure(termId(ws, agentId), { ...launchSpec(agentById(agentId), ws), ...size });
+}
 const agentById = (id) => cfg.agents.find((a) => a.id === id);
 const allowedRoots = () => [workspaceRoot(), ...repos().map((r) => r.path)];
 const isAllowed = (p) => allowedRoots().some((root) => isInside(root, p));
-const persistLoop = () => { saveLoop(loop); broadcast({ type: 'loop', loop }); };
+const persistLoop = (ws) => {
+  ws.thread.updatedAt = Date.now();
+  saveThreads(threads);
+  broadcast({ type: 'thread', thread: ws.thread });
+};
 
 // ---- Security: this server can run commands, so only accept requests from our own page on localhost.
 const okHost = (h) => h === `127.0.0.1:${PORT}` || h === `localhost:${PORT}`;
@@ -54,19 +98,23 @@ app.use('/vendor/addon-web-links', express.static(path.join(ROOT, 'node_modules/
 
 const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => res.status(400).json({ error: e.message }));
 
-app.get('/api/state', (req, res) => {
+app.get('/api/state', wrap((req, res) => {
+  // `t` selects the thread whose agents' working folders are reported; falls back to all repos.
+  let ws;
+  try { ws = wsOf(req); } catch { ws = { ...space('*'), repoKey: '*', key: '' }; }
   res.json({
+    thread: ws.thread || null,
+    running: runningByThread(),
     config: cfg,
     configPath: CONFIG_PATH,
     defaultPrompts: DEFAULT_PROMPTS,
     workspaceRoot: workspaceRoot(),
-    repos: repos(),
-    agents: cfg.agents.map((a) => ({ ...a, cwd: agentCwd(a) })),
-    loop,
+    repos: repos().map((r) => ({ ...r, detectedLogo: !r.logo && r.exists && !!detectLogo(r.path) })),
+    agents: cfg.agents.map((a) => ({ ...a, cwd: agentCwd(a, ws) })),
     terminals: terms.status(),
     jobs: jobs.list(),
   });
-});
+}));
 
 app.put('/api/config', wrap((req, res) => {
   const next = req.body;
@@ -77,29 +125,62 @@ app.put('/api/config', wrap((req, res) => {
   res.json({ ok: true });
 }));
 
+const repoEntry = (p) => {
+  cfg.repos ||= [];
+  let e = cfg.repos.find((r) => path.resolve(expandHome(r.path)) === p);
+  if (!e) cfg.repos.push((e = { path: p }));
+  return e;
+};
+
 app.post('/api/repos', wrap((req, res) => {
   const p = path.resolve(expandHome(String(req.body.path || '')));
   if (!fs.existsSync(p)) throw new Error(`No such folder: ${p}`);
-  const list = cfg.repos?.length ? cfg.repos : repos().map((r) => ({ name: r.name, path: r.path }));
-  if (!list.some((r) => path.resolve(expandHome(r.path)) === p)) list.push({ name: req.body.name || path.basename(p), path: p });
-  cfg.repos = list;
+  const e = repoEntry(p);
+  delete e.hidden;
+  if (req.body.name) e.name = req.body.name;
   saveConfig(cfg);
   broadcast({ type: 'config-changed' });
   res.json({ ok: true });
 }));
 
 app.patch('/api/repos', wrap((req, res) => {
-  const { path: p, push, deploy, name, remove } = req.body;
-  const list = cfg.repos?.length ? cfg.repos : repos().map((r) => ({ name: r.name, path: r.path }));
-  const idx = list.findIndex((r) => path.resolve(expandHome(r.path)) === p);
-  if (idx < 0) throw new Error('Unknown repo');
-  if (remove) list.splice(idx, 1);
-  else Object.assign(list[idx], push !== undefined && { push }, deploy !== undefined && { deploy }, name && { name });
-  cfg.repos = list;
+  const { path: p, push, deploy, name, remove, color, logo } = req.body;
+  if (!repos().some((r) => r.path === p)) throw new Error('Unknown repo');
+  const e = repoEntry(p);
+  if (remove) e.hidden = true;
+  else {
+    Object.assign(e, push !== undefined && { push }, deploy !== undefined && { deploy }, name && { name }, color && { color });
+    if (logo !== undefined) {
+      if (logo && String(logo).length > 400_000) throw new Error('Logo image is too large');
+      if (logo) e.logo = logo; else delete e.logo;
+    }
+  }
   saveConfig(cfg);
   broadcast({ type: 'config-changed' });
   res.json({ ok: true });
 }));
+
+// ---- Repo logos: a configured one (emoji or data URL) wins, else a logo/favicon found in the repo.
+const LOGO_CANDIDATES = [
+  'logo.svg', 'logo.png', 'icon.svg', 'icon.png', 'assets/logo.svg', 'assets/logo.png', 'docs/logo.svg', 'docs/logo.png',
+  'public/logo.svg', 'public/logo.png', 'public/icon.svg', 'public/icon.png', 'public/favicon.svg', 'public/favicon.png',
+  'public/apple-touch-icon.png', 'app/icon.svg', 'app/icon.png', 'src/app/icon.svg', 'src/app/icon.png', 'static/logo.png',
+  'static/favicon.png', 'src/assets/logo.svg', 'src/assets/logo.png', 'public/favicon.ico', 'app/favicon.ico', 'src/app/favicon.ico',
+];
+function detectLogo(repoPath) {
+  for (const c of LOGO_CANDIDATES) {
+    const f = path.join(repoPath, c);
+    try { if (fs.statSync(f).size < 1_000_000) return f; } catch {}
+  }
+  return null;
+}
+app.get('/api/repo-logo', (req, res) => {
+  const repo = repos().find((r) => r.path === req.query.repo);
+  const f = repo && detectLogo(repo.path);
+  if (!f) return res.status(404).end();
+  res.set('Cache-Control', 'max-age=300');
+  res.sendFile(f);
+});
 
 // ---- Files
 app.get('/api/tree', wrap(async (req, res) => {
@@ -145,12 +226,86 @@ app.get('/api/diff', wrap(async (req, res) => {
   res.json({ diff: await fileDiff(repo, file) });
 }));
 
+function runningByThread() {
+  const running = {};
+  for (const t of terms.status()) {
+    if (t.exited) continue;
+    const k = parseTermId(t.id).key;
+    running[k] = Math.max(running[k] || 0, t.lastOutput);
+  }
+  return running; // thread id -> last output time
+}
+
+// ---- Threads
+const threadSummary = (t) => ({
+  id: t.id, repo: t.repo, title: t.title, dev: t.dev, reviewers: t.reviewers, round: t.round, phase: t.phase,
+  archived: !!t.archived, createdAt: t.createdAt, updatedAt: t.updatedAt, historyCount: t.history?.length || 0,
+});
+const stripAnsi = (s) => s
+  .replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '')
+  .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, ' ')
+  .replace(/\x1b[@-_]/g, '')
+  .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '')
+  .replace(/[ \t]{2,}/g, ' ');
+
+function searchText(t) {
+  const parts = [t.title || '', ...(t.history || []).map((e) => e.custom || '')];
+  const dir = path.join(path.resolve(expandHome(t.root || cfg.workspaceRoot || '~')), '.workbench', t.taskId || t.id);
+  try { for (const f of fs.readdirSync(dir)) if (f.endsWith('.md')) parts.push(fs.readFileSync(path.join(dir, f), 'utf8')); } catch {}
+  for (const a of cfg.agents) {
+    try { parts.push(stripAnsi(fs.readFileSync(transcriptPath(t.id, a.id), 'utf8'))); } catch {}
+  }
+  return parts.join('\n');
+}
+
+app.get('/api/threads', wrap((req, res) => {
+  const repo = req.query.repo ? String(req.query.repo) : null; // null = every repo
+  const q = String(req.query.q || '').trim().toLowerCase();
+  terms.flushAll();
+  let list = Object.values(threads).filter((t) => !repo || t.repo === repo);
+  list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  const out = [];
+  for (const t of list) {
+    if (!q) { out.push(threadSummary(t)); continue; }
+    const text = searchText(t);
+    const i = text.toLowerCase().indexOf(q);
+    if (i < 0) continue;
+    const snippet = text.slice(Math.max(0, i - 60), i + q.length + 80).replace(/\s+/g, ' ').trim();
+    out.push({ ...threadSummary(t), snippet, titleMatch: (t.title || '').toLowerCase().includes(q) });
+  }
+  res.json(out.slice(0, 200));
+}));
+
+app.post('/api/threads', wrap((req, res) => {
+  const sp = space(String(req.body.repo || '*'));
+  const prev = Object.values(threads).filter((t) => t.repo === sp.key).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  const t = newThread({ repo: sp.key, root: sp.root, title: req.body.title || '', prev });
+  threads[t.id] = t;
+  saveThreads(threads);
+  broadcast({ type: 'thread', thread: t });
+  res.json(t);
+}));
+
+app.get('/api/threads/:id', wrap((req, res) => res.json(ctxFor(req.params.id).thread)));
+
+app.patch('/api/threads/:id', wrap((req, res) => {
+  const ws = ctxFor(req.params.id);
+  const t = ws.thread;
+  for (const k of ['title', 'dev', 'reviewers', 'repos', 'round', 'phase', 'archived']) if (k in req.body) t[k] = req.body[k];
+  t.reviewers = (t.reviewers || []).filter((r) => r !== t.dev);
+  if (req.body.archived) for (const a of cfg.agents) terms.kill(termId(ws, a.id)); // closing a thread stops its agents
+  persistLoop(ws);
+  res.json(t);
+}));
+
 // ---- Terminals
-app.post('/api/terminal/:id/restart', wrap((req, res) => {
-  const agent = agentById(req.params.id);
+app.post('/api/terminal/restart', wrap((req, res) => {
+  const { key, agentId } = parseTermId(req.body.id);
+  const ws = ctxFor(key);
+  const agent = agentById(agentId);
   const bare = req.body?.shellOnly;
-  const t = terms.start(req.params.id, { command: bare ? '' : agent?.command, name: agent?.name, cwd: agentCwd(agent), cols: req.body?.cols, rows: req.body?.rows });
-  for (const c of clients) terms.attach(t.id, c);
+  const t = terms.start(termId(ws, agentId), { ...launchSpec(agent, ws, bare), cols: req.body?.cols, rows: req.body?.rows });
+  for (const c of req.body.watchers === false ? [] : clients) if (c.watching?.has(t.id)) terms.attach(t.id, c);
   res.json({ ok: true });
 }));
 
@@ -161,24 +316,11 @@ app.post('/api/paste', wrap((req, res) => {
 }));
 
 // ---- Review loop
-app.post('/api/loop', wrap((req, res) => {
-  const allowed = ['title', 'dev', 'reviewers', 'repos', 'round', 'phase'];
-  for (const k of allowed) if (k in req.body) loop[k] = req.body[k];
-  loop.reviewers = (loop.reviewers || []).filter((r) => r !== loop.dev);
-  persistLoop();
-  res.json(loop);
-}));
-
-app.post('/api/loop/new', wrap((req, res) => {
-  loop = freshLoop(loop);
-  if (req.body?.title) loop.title = req.body.title;
-  persistLoop();
-  res.json(loop);
-}));
-
-app.get('/api/loop/reviews', wrap((req, res) => res.json(reviewStatus(cfg, loop))));
+app.get('/api/loop/reviews', wrap((req, res) => res.json(reviewStatus(cfg, loopFor(wsOf(req))))));
 
 app.post('/api/loop/review', wrap(async (req, res) => {
+  const ws = wsOf(req);
+  const loop = loopFor(ws);
   const reviewers = (req.body.reviewers || loop.reviewers).filter((r) => r !== loop.dev);
   if (!reviewers.length) throw new Error('Pick at least one reviewer');
   const custom = req.body.custom || '';
@@ -186,37 +328,39 @@ app.post('/api/loop/review', wrap(async (req, res) => {
   let fileCount = 0;
   for (const id of reviewers) {
     // Paths are written relative to each reviewer's own working directory.
-    const r = await buildReviewPrompts(cfg, repos(), loop, { reviewers: [id], custom, agentCwd: agentCwd(agentById(id)) });
+    const r = await buildReviewPrompts(cfg, ws.repos, loop, { reviewers: [id], custom, agentCwd: agentCwd(agentById(id), ws) });
     prompts[id] = req.body.overrides?.[id] || r.prompts[id];
     fileCount = r.fileCount;
   }
   if (req.body.preview) return res.json({ prompts, fileCount });
   for (const id of reviewers) {
-    terms.ensure(id, { command: agentById(id)?.command, name: agentById(id)?.name, cwd: agentCwd(agentById(id)) });
+    ensureAgent(ws, id);
     // Remove a stale review file from an earlier attempt at the same round.
     const st = reviewStatus(cfg, loop)[id];
     if (st?.ready) fs.rmSync(st.path, { force: true });
-    terms.paste(id, prompts[id], cfg.autoSubmit);
+    terms.paste(termId(ws, id), prompts[id], cfg.autoSubmit);
   }
   loop.reviewers = reviewers;
   loop.phase = 'reviewing';
   loop.history.push({ round: loop.round, kind: 'review', to: reviewers, custom, at: Date.now(), files: fileCount });
-  persistLoop();
+  persistLoop(ws);
   res.json({ ok: true, prompts, fileCount });
 }));
 
 app.post('/api/loop/feedback', wrap(async (req, res) => {
+  const ws = wsOf(req);
+  const loop = loopFor(ws);
   const reviewers = req.body.reviewers || loop.reviewers;
   const { prompt, used } = buildFeedbackPrompt(cfg, loop, { reviewers, custom: req.body.custom || '', overrides: req.body.overrides || {} });
   if (req.body.preview) return res.json({ prompt, used });
   if (!used.length && !req.body.text) throw new Error('No reviews found yet. Wait for the reviewers to finish, or grab their output from the terminal.');
   const text = req.body.text || prompt;
-  terms.ensure(loop.dev, { command: agentById(loop.dev)?.command, name: agentById(loop.dev)?.name, cwd: agentCwd(agentById(loop.dev)) });
-  terms.paste(loop.dev, text, cfg.autoSubmit);
+  ensureAgent(ws, loop.dev);
+  terms.paste(termId(ws, loop.dev), text, cfg.autoSubmit);
   loop.history.push({ round: loop.round, kind: 'feedback', to: [loop.dev], from: used, custom: req.body.custom || '', at: Date.now() });
   loop.round += 1;
   loop.phase = 'fixing';
-  persistLoop();
+  persistLoop(ws);
   res.json({ ok: true, prompt: text });
 }));
 
@@ -235,7 +379,12 @@ app.post('/api/jobs', wrap((req, res) => {
     if (!command) throw new Error(`No ${kind} command configured for ${repo.name}. Set one in the repo settings.`);
     job = jobs.run({ title: `${kind} · ${repo.name}`, cwd: repo.path, command });
   } else throw new Error('Unknown job kind');
-  if (kind === 'deploy' && loop.phase !== 'implementing') { loop.history.push({ round: loop.round, kind: 'deploy', repo: repo.name, at: Date.now() }); persistLoop(); }
+  const tid = req.body.t || req.query.t;
+  if (kind === 'deploy' && tid && threads[tid]) {
+    const ws = ctxFor(tid);
+    ws.thread.history.push({ round: ws.thread.round, kind: 'deploy', repo: repo.name, at: Date.now() });
+    persistLoop(ws);
+  }
   res.json({ id: job.id });
 }));
 
@@ -249,6 +398,10 @@ app.get('/api/doctor', wrap(async (req, res) => {
   }));
   res.json({ agents, inheritedVars: inheritedAgentVars(), inheritedSummary: summarizeVars(inheritedAgentVars()), shell: process.env.SHELL || '' });
 }));
+
+app.get('/api/running', (req, res) => res.json(runningByThread()));
+
+app.get('/api/usage', (req, res) => res.json(usageFor(cfg.agents)));
 
 app.get('/api/jobs', (req, res) => res.json(jobs.list()));
 
@@ -270,12 +423,17 @@ wss.on('connection', (ws) => {
     try { msg = JSON.parse(raw); } catch { return; }
     switch (msg.type) {
       case 'attach': {
-        const agent = agentById(msg.id);
-        terms.ensure(msg.id, { command: agent?.command, name: agent?.name, cwd: agentCwd(agent), cols: msg.cols, rows: msg.rows });
+        const { key, agentId } = parseTermId(msg.id);
+        let ctx;
+        try { ctx = ctxFor(key); } catch { return; }
+        if (ctx.thread.archived) { ctx.thread.archived = false; persistLoop(ctx); }
+        ensureAgent(ctx, agentId, { cols: msg.cols, rows: msg.rows });
+        (ws.watching ||= new Set()).add(msg.id);
         terms.attach(msg.id, ws);
         terms.resize(msg.id, msg.cols, msg.rows);
         break;
       }
+      case 'detach': terms.detach(ws); ws.watching?.clear(); break; // client switched thread
       case 'input': terms.write(msg.id, msg.data); break;
       case 'resize': terms.resize(msg.id, msg.cols, msg.rows); break;
     }
@@ -295,6 +453,6 @@ server.listen(PORT, HOST, () => {
   }
 });
 
-const shutdown = () => { terms.killAll(); process.exit(0); };
+const shutdown = () => { terms.flushAll(); terms.killAll(); process.exit(0); };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
