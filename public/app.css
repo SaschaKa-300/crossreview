@@ -252,3 +252,7 @@ body.tinted #loopbar { box-shadow: inset 0 2px 0 var(--ws-color); }
 .modal-card select { padding: 4px 8px; }
 #panes .pane { min-width: 220px; }
 #panes { overflow-x: auto; }
+.th-item .th-del { margin-left: auto; opacity: 0; padding: 0 5px; }
+.th-item:hover .th-del { opacity: .8; }
+button.primary.danger-btn { background: #da3633; border-color: #da3633; }
+button.primary.danger-btn:hover { background: #f85149; }

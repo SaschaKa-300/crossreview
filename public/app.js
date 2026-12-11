@@ -118,6 +118,12 @@ function connect() {
         if (!$('#tab-threads').classList.contains('hidden')) loadThreadList();
         break;
       }
+      case 'thread-deleted':
+        S.threads = S.threads.filter((t) => t.id !== msg.id);
+        if (msg.id === S.thread) { S.thread = null; if (S.threads[0]) selectThread(S.threads[0].id); else newThread(); }
+        else renderThreadTabs();
+        if (!$('#tab-threads').classList.contains('hidden')) loadThreadList();
+        break;
       case 'job':
       case 'job-output':
         onJobMessage(msg);
@@ -331,7 +337,7 @@ function renderTree() {
   const tree = $('#tree');
   tree.innerHTML = '';
   if (!S.repos.length) {
-    tree.append(h('div', { class: 'empty' }, `No repos found in ${S.config.workspaceRoot}. Use “+ repo” to add one, or set workspaceRoot in Settings.`));
+    tree.append(h('div', { class: 'empty' }, `No repos found in ${S.config.workspaceRoot}. Add one from the repo menu in the top left, or set workspaceRoot in Settings.`));
     return;
   }
   const cur = currentRepo();
@@ -1054,7 +1060,7 @@ function renderThreadTabs() {
   for (const t of S.threads) {
     const dev = S.agents.find((a) => a.id === t.dev);
     const live = S.running[t.id] && now - S.running[t.id] < 4000;
-    bar.append(h('div', { class: `ttab ${t.id === S.thread ? 'on' : ''}`, title: `${t.title || 'Untitled thread'}\nDev: ${dev?.name || t.dev} · round ${t.round} · ${t.phase}`, onclick: () => selectThread(t.id) },
+    bar.append(h('div', { class: `ttab ${t.id === S.thread ? 'on' : ''}`, title: `${t.title || 'Untitled thread'}\nDev: ${dev?.name || t.dev} · round ${t.round} · ${t.phase}\nRight-click to rename or delete`, onclick: () => selectThread(t.id), oncontextmenu: (e) => threadMenu(t, e) },
       h('span', { class: 'cdot', style: { width: '7px', height: '7px', borderRadius: '50%', background: dev?.color || '#888' } }),
       h('span', { class: 'tt' }, t.title || 'Untitled thread'),
       t.round > 1 || t.phase !== 'implementing' ? h('span', { class: 'tr' }, `R${t.round}`) : null,
@@ -1062,6 +1068,29 @@ function renderThreadTabs() {
       h('button', { class: 'tx', title: 'Close thread (stops its agents; it stays in Threads history)', onclick: (e) => { e.stopPropagation(); closeThread(t.id); } }, '✕')));
   }
   bar.append(h('button', { class: 'ttab-new', title: 'New thread in this repo (⌃⇧T)', onclick: () => newThread() }, '+'));
+}
+
+function deleteThread(t) {
+  modal({
+    title: `Delete “${t.title || 'Untitled thread'}”?`,
+    body: [h('div', {}, 'This stops its agents and deletes the thread with its saved terminal output, review files and resume info. It can’t be undone.'),
+      h('div', { class: 'empty', style: { padding: 0 } }, 'Your code changes and the agents’ own conversation logs are not touched.')],
+    actions: [{ label: 'Cancel' }, { label: 'Delete thread', class: 'primary danger-btn', onClick: () => api('DELETE', `/api/threads/${t.id}`).then(() => toast('Thread deleted.', 'ok')).catch((e) => { toast(e.message, 'err'); return false; }) }],
+  });
+}
+
+function threadMenu(t, e) {
+  e.preventDefault();
+  const title = h('input', { value: t.title || '', placeholder: 'Untitled thread' });
+  modal({
+    title: 'Thread',
+    body: [field('Name', title)],
+    actions: [
+      { label: 'Delete…', class: 'danger', onClick: () => { setTimeout(() => deleteThread(t), 0); } },
+      { label: 'Close', onClick: () => closeThread(t.id) },
+      { label: 'Save', class: 'primary', onClick: () => api('PATCH', `/api/threads/${t.id}`, { title: title.value }).then((nt) => { if (t.id === S.thread) { S.loop = nt; $('#task-title').value = nt.title; } }) },
+    ],
+  });
 }
 
 async function closeThread(id) {
@@ -1145,8 +1174,9 @@ async function loadThreadList() {
     if (t.snippet && !t.titleMatch) {
       snip.innerHTML = t.snippet.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])).replace(new RegExp(esc(q.replace(/[&<>]/g, '')), 'ig'), (m) => `<mark>${m}</mark>`);
     }
-    box.append(h('div', { class: `th-item ${t.id === S.thread ? 'on' : ''} ${t.archived ? 'archived' : ''}`, style: { '--c': repo?.color || '#6aa5ff' }, onclick: () => selectThread(t.id) },
-      h('div', { class: 'th-title' }, all ? logoEl(repo, 'sm') : null, h('span', { class: 't' }, t.title || 'Untitled thread')),
+    box.append(h('div', { class: `th-item ${t.id === S.thread ? 'on' : ''} ${t.archived ? 'archived' : ''}`, style: { '--c': repo?.color || '#6aa5ff' }, onclick: () => selectThread(t.id), oncontextmenu: (e) => threadMenu(t, e) },
+      h('div', { class: 'th-title' }, all ? logoEl(repo, 'sm') : null, h('span', { class: 't' }, t.title || 'Untitled thread'),
+        h('button', { class: 'ghost small th-del', title: 'Delete thread', onclick: (e) => { e.stopPropagation(); deleteThread(t); } }, '🗑')),
       h('div', { class: 'th-meta' }, [all ? (repo?.name || 'All repos') : '', `dev ${dev?.name || t.dev}`, `round ${t.round}`, t.archived ? 'closed' : 'open',
         new Date(t.updatedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })].filter(Boolean).join(' · ')),
       t.snippet && !t.titleMatch ? snip : null));
@@ -1192,7 +1222,7 @@ function wireUi() {
     });
   }
   $('#tree-filter').addEventListener('input', debounce(applyFilter, 120));
-  $('#btn-add-repo').onclick = addRepoDialog;
+  
   $('#btn-settings').onclick = settingsDialog;
   $('#repo-switch').onclick = openRepoMenu;
   document.addEventListener('mousedown', (e) => {

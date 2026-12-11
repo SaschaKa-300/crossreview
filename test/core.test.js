@@ -109,3 +109,11 @@ test('resume commands per agent', async () => {
   assert.equal(resumeCommand({ command: 'copilot', continueArgs: '--continue' }, 't1|copilot', { threadId: 't1', lastThread: 't1' }).command, 'copilot --continue');
   assert.equal(resumeCommand({ command: 'aider' }, 't1|aider', { threadId: 't1', lastThread: 't1' }).command, 'aider');
 });
+
+test('thread titles from a headless run', async () => {
+  const { cleanTitle, looksLikeError } = await import('../server/naming.js');
+  assert.equal(cleanTitle('Title: "Add request logging middleware."'), 'Add request logging middleware');
+  assert.equal(cleanTitle('thinking\nFix flaky auth test\n'), 'Fix flaky auth test');
+  assert.ok(looksLikeError('Not logged in · Please run /login'));
+  assert.ok(!looksLikeError('Add request logging'));
+});

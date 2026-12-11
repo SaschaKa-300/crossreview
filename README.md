@@ -9,6 +9,9 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   image, or the logo/favicon found in the repo), and the header bar takes on the repo's color so you always know where
   you are. Inside a repo you can run several **threads** side by side as tabs. Each thread has its own three agent
   terminals, its own dev and reviewers, and its own round counter.
+- **Threads name themselves.** After the third message in a thread, its dev agent is asked once, in a separate one-shot
+  run, for a short title. A name you typed yourself is never replaced. Right-click a thread tab, or use 🗑 in the
+  history, to delete a thread with its saved output and review files.
 - **Searchable thread history.** The Threads tab searches thread names, your custom prompt lines, review files and
   everything the agents printed. Closed threads stay there and reopen with their old output.
 - **Any agent CLI.** Claude Code, Codex and Antigravity are on by default. GitHub Copilot, Gemini CLI, Cursor Agent,
@@ -129,6 +132,8 @@ Everything is editable in ⚙ Settings (or `~/.crossreview/config.json`):
 - `continueArgs` are the flags that reopen the CLI's latest conversation. They are used when you reopen the thread that
   last talked to that agent. Claude Code and Codex don't need them, because they resume by exact session id.
 - `enabled: false` hides an agent and stops its terminals without losing its settings.
+- `nameCommand` is the one-shot command used to name threads, with `{prompt}` where the prompt goes (e.g.
+  `mycli --print {prompt}`). Built-in CLIs don't need it. Set `"autoNameThreads": false` to turn naming off.
 - Prompt variables. Review: `{{dev}} {{round}} {{changed_files}} {{diff}} {{diff_file}} {{review_file}} {{custom}}`.
   Feedback: `{{round}} {{reviewers}} {{reviews}} {{custom}}`.
 - Push/deploy commands run in the repo folder through your login shell, so anything that works in your terminal works

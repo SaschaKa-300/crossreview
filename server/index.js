@@ -13,6 +13,7 @@ import { JobRunner } from './jobs.js';
 import { COMMIT_COMMAND, resolveCommand, clearResolveCache, candidatesFor, inheritedAgentVars, summarizeVars } from './env.js';
 import { usageFor, kindOf, claudeLaunchExtras } from './usage.js';
 import { pickFolders } from './picker.js';
+import { nameThread } from './naming.js';
 import { resumeCommand, paneSessionFile, scanCodexSessions, noteAgentUse, lastThreadFor } from './sessions.js';
 import { loadThreads, saveThreads, newThread, buildReviewPrompts, buildFeedbackPrompt, reviewStatus } from './loop.js';
 
@@ -95,6 +96,46 @@ function noteInput(id) {
   const { key, agentId } = parseTermId(id);
   const kind = kindOf(agentById(agentId)?.command);
   if (kind !== 'claude' && kind !== 'codex') noteAgentUse(id, key, agentId);
+}
+
+// ---- Auto-naming: once a thread has more than 2 messages, its dev agent names it (unless the user already did).
+const typedSince = new Set(); // panes with text typed since the last Enter
+function noteTyping(id, data) {
+  const visible = String(data).replace(/\x1b\[20[01]~/g, 'p').replace(/\x1b(\[[0-?]*[ -/]*[@-~]|O.|.)/g, '').replace(/[\x00-\x1f\x7f]/g, '');
+  if (visible) typedSince.add(id);
+  // Enter on an empty line (e.g. confirming a menu) does not count as a message.
+  if (data.includes('\r') && typedSince.delete(id)) countMessage(parseTermId(id).key);
+}
+function countMessage(threadId) {
+  const t = threads[threadId];
+  if (!t) return;
+  t.messageCount = (t.messageCount || 0) + 1;
+  saveThreads(threads);
+  maybeAutoName(t);
+}
+async function maybeAutoName(t) {
+  if (cfg.autoNameThreads === false || t.title || t.autoNameTried || (t.messageCount || 0) <= 2) return;
+  const dev = agentById(t.dev);
+  if (!dev) return;
+  t.autoNameTried = true;
+  saveThreads(threads);
+  // Give the agent a moment to answer, so the transcript says what the work is about.
+  await new Promise((r) => setTimeout(r, Number(process.env.CROSSREVIEW_NAME_DELAY_MS ?? 15000)));
+  terms.flushAll();
+  const parts = (t.history || []).map((e) => e.custom || '').filter(Boolean);
+  for (const a of cfg.agents) {
+    try { parts.push(stripAnsi(fs.readFileSync(transcriptPath(t.id, a.id), 'utf8')).slice(0, 4000)); } catch {}
+  }
+  const context = parts.join('\n\n').trim();
+  if (!context) return;
+  let title = '';
+  try { title = await nameThread({ agent: dev, cwd: path.resolve(expandHome(t.root || cfg.workspaceRoot || '~')), context }); } catch {}
+  if (!title || !threads[t.id] || t.title) return; // deleted meanwhile, or the user named it
+  t.title = title;
+  t.autoNamed = true;
+  t.updatedAt = Date.now();
+  saveThreads(threads);
+  broadcast({ type: 'thread', thread: t });
 }
 function ensureAgent(ws, agentId, size = {}) {
   return terms.ensure(termId(ws, agentId), { ...launchSpec(agentById(agentId), ws), ...size });
@@ -360,6 +401,25 @@ app.patch('/api/threads/:id', wrap((req, res) => {
   res.json(t);
 }));
 
+// Delete a thread for good: its terminals, saved output, review files and resume info.
+// The agents' own conversation logs (in ~/.claude, ~/.codex, …) are left alone.
+app.delete('/api/threads/:id', wrap((req, res) => {
+  const ws = ctxFor(req.params.id);
+  const t = ws.thread;
+  for (const a of cfg.agents) {
+    const tid = termId(ws, a.id);
+    terms.kill(tid);
+    fs.rmSync(transcriptPath(t.id, a.id), { force: true });
+    fs.rmSync(paneSessionFile(tid), { force: true });
+  }
+  const reviewDir = path.join(path.resolve(expandHome(t.root || cfg.workspaceRoot || '~')), '.workbench', t.taskId || t.id);
+  if (/[\\/]\.workbench[\\/][\w-]+$/.test(reviewDir)) fs.rmSync(reviewDir, { recursive: true, force: true });
+  delete threads[t.id];
+  saveThreads(threads);
+  broadcast({ type: 'thread-deleted', id: t.id, repo: t.repo });
+  res.json({ ok: true });
+}));
+
 // ---- Terminals
 app.post('/api/terminal/restart', wrap((req, res) => {
   const { key, agentId } = parseTermId(req.body.id);
@@ -403,6 +463,7 @@ app.post('/api/loop/review', wrap(async (req, res) => {
     terms.paste(termId(ws, id), prompts[id], cfg.autoSubmit);
     noteInput(termId(ws, id));
   }
+  countMessage(ws.key);
   loop.reviewers = reviewers;
   loop.phase = 'reviewing';
   loop.history.push({ round: loop.round, kind: 'review', to: reviewers, custom, at: Date.now(), files: fileCount });
@@ -421,6 +482,7 @@ app.post('/api/loop/feedback', wrap(async (req, res) => {
   ensureAgent(ws, loop.dev);
   terms.paste(termId(ws, loop.dev), text, cfg.autoSubmit);
   noteInput(termId(ws, loop.dev));
+  countMessage(ws.key);
   loop.history.push({ round: loop.round, kind: 'feedback', to: [loop.dev], from: used, custom: req.body.custom || '', at: Date.now() });
   loop.round += 1;
   loop.phase = 'fixing';
@@ -501,6 +563,7 @@ wss.on('connection', (ws) => {
       case 'input':
         terms.write(msg.id, msg.data);
         if (msg.data.includes('\r')) noteInput(msg.id);
+        noteTyping(msg.id, msg.data);
         break;
       case 'resize': terms.resize(msg.id, msg.cols, msg.rows); break;
     }
