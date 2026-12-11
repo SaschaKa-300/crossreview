@@ -72,7 +72,10 @@ keychain. Panes run your login shell (`zsh -l -i`), so everything in `.zprofile`
 
 ### Windows
 
-Panes run PowerShell 7 (`pwsh`) when it is installed, otherwise Windows PowerShell, with your normal profile. Install the
+**Quickest:** download the portable zip, unzip it, double-click `Start Crossreview.cmd`. It brings its own Node.js and
+needs no admin rights and no build tools. See [WINDOWS.md](WINDOWS.md) for the details, work-computer notes and keys.
+
+From source, panes run PowerShell 7 (`pwsh`) when it is installed, otherwise Windows PowerShell, with your normal profile. Install the
 CLIs the usual way (for example `npm i -g @anthropic-ai/claude-code @openai/codex`). If a CLI is not on PATH, the
 workbench also looks in `%APPDATA%\npm`, `%USERPROFILE%\.local\bin`, Scoop and WinGet folders. Push and deploy
 commands run in PowerShell.

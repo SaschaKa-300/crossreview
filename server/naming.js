@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanEnv, defaultShell, jobArgs, agentLaunchScript, IS_WIN } from './env.js';
+import { cleanEnv, defaultShell, jobArgs, agentLaunchScript, psQuote, shQuote, IS_WIN } from './env.js';
 import { kindOf } from './usage.js';
 
 /**
@@ -18,7 +18,7 @@ function headlessCommand(agent, outFile) {
   const prog = String(agent.command).trim().split(/\s+/)[0];
   switch (kindOf(agent.command)) {
     case 'claude': return `${prog} -p --model haiku ${v('AW_PROMPT')}`;
-    case 'codex': return `${prog} exec --skip-git-repo-check --output-last-message ${JSON.stringify(outFile)} ${v('AW_PROMPT')}`;
+    case 'codex': return `${prog} exec --skip-git-repo-check --output-last-message ${IS_WIN ? psQuote(outFile) : shQuote(outFile)} ${v('AW_PROMPT')}`;
     case 'agy': return `${prog} -p ${v('AW_PROMPT')}`;
     case 'gemini': return `${prog} -p ${v('AW_PROMPT')}`;
     default:
@@ -47,14 +47,17 @@ export function nameThread({ agent, cwd, context, timeoutMs = 120000 }) {
   if (!oneShot) return Promise.resolve('');
   // Same lookup as the pane (e.g. codex inside ChatGPT.app when it isn't on PATH).
   const command = agentLaunchScript(oneShot, agent.name);
-  const prompt = [
+  let prompt = [
     'Below is the start of a coding session from a terminal.',
     'Reply with ONLY a short title for the task being worked on: 3 to 6 words, sentence case, no quotes, no punctuation at the end.',
     'Do not run any tools or change any files.',
     '',
     '---',
-    context.slice(-6000),
+    context.slice(IS_WIN ? -2500 : -6000),
   ].join('\n');
+  // npm's .cmd shims on Windows pass arguments through cmd.exe, which breaks on line breaks and
+  // on characters such as " % & | < >. Keep the prompt to one plain line there.
+  if (IS_WIN) prompt = prompt.replace(/[\r\n]+/g, ' / ').replace(/["%^&|<>`]/g, ' ').replace(/\s{2,}/g, ' ');
   return new Promise((resolve) => {
     let out = '';
     const child = spawn(defaultShell(), jobArgs(command), { cwd, env: cleanEnv({ AW_PROMPT: prompt }), stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });

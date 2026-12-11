@@ -48,10 +48,18 @@ export const AGENT_PRESETS = [
 
 export const activeAgents = (cfg) => (cfg.agents || []).filter((a) => a.enabled !== false);
 
+/** First run: use the folder that most likely holds the user's repos. */
+function guessWorkspaceRoot() {
+  const home = os.homedir();
+  const options = ['Projects', 'source/repos', 'repos', 'dev', 'code', 'src', 'git', 'Documents/GitHub', 'workspace'];
+  const hit = options.find((d) => { try { return fs.statSync(path.join(home, d)).isDirectory(); } catch { return false; } });
+  return `~/${hit || 'Projects'}`;
+}
+
 export const DEFAULT_CONFIG = {
   port: 4777,
   // Default working directory for the agent terminals. Usually the folder that holds your repos.
-  workspaceRoot: '~/Projects',
+  workspaceRoot: guessWorkspaceRoot(),
   // Extra repos and per-repo settings. Git repos directly under workspaceRoot are added automatically.
   repos: [
     // { "name": "api", "path": "~/Projects/api", "push": "git push", "deploy": "npm run deploy" }
@@ -75,7 +83,7 @@ export const DEFAULT_CONFIG = {
 export function expandHome(p) {
   if (!p) return p;
   if (p === '~') return os.homedir();
-  if (p.startsWith('~/')) return path.join(os.homedir(), p.slice(2));
+  if (p.startsWith('~/') || p.startsWith('~\\')) return path.join(os.homedir(), p.slice(2));
   return p;
 }
 

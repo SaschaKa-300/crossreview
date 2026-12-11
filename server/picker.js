@@ -30,21 +30,100 @@ return out`
     return run('osascript', ['-e', `tell me to activate\n${script}`]).then(split);
   }
   if (process.platform === 'win32') {
-    const ps = `
-Add-Type -AssemblyName System.Windows.Forms
-$f = New-Object System.Windows.Forms.FolderBrowserDialog
-$f.Description = '${String(prompt).replace(/'/g, "''")}'
-$f.UseDescriptionForTitle = $true
-${start ? `$f.SelectedPath = '${String(start).replace(/'/g, "''")}'` : ''}
-$owner = New-Object System.Windows.Forms.Form -Property @{TopMost = $true}
-if ($f.ShowDialog($owner) -eq 'OK') { $f.SelectedPath }`;
-    return run('powershell.exe', ['-NoProfile', '-STA', '-Command', ps]).then(split);
+    // The modern Explorer-style folder dialog (IFileOpenDialog), parented to the browser window so it
+    // opens in front. If C# can't be compiled here (e.g. Constrained Language Mode), fall back to the
+    // classic folder tree. The C# source travels in an env var so the command line has no double quotes.
+    const env = { ...process.env, AW_PICKER_CS: WIN_PICKER_CS, AW_PICKER_TITLE: prompt, AW_PICKER_START: start || '' };
+    return runWin(winPickerScript(), env).then(split);
   }
   return run('zenity', ['--file-selection', '--directory', `--title=${prompt}`, ...(multiple ? ['--multiple', '--separator=\n'] : []), ...(start ? [`--filename=${start}/`] : [])])
     .catch(() => run('kdialog', ['--getexistingdirectory', start || os.homedir()]))
     .catch(() => { throw new Error('No folder picker found. Install zenity or kdialog, or type the path.'); })
     .then(split);
 }
+
+function runWin(script, env) {
+  return new Promise((resolve, reject) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-Command', script], { env, timeout: 10 * 60 * 1000, windowsHide: true }, (err, stdout, stderr) => {
+      if (err && !stdout) return reject(new Error(String(stderr || err.message).trim()));
+      resolve(stdout);
+    });
+  });
+}
+
+/** PowerShell for the Windows picker. Exported for tests: with AW_PICKER_COMPILE_ONLY=1 it only compiles the dialog code. */
+export function winPickerScript() {
+  return [
+    '$ErrorActionPreference = \'Stop\'',
+    'try {',
+    '  Add-Type -TypeDefinition $env:AW_PICKER_CS -Language CSharp',
+    '  if ($env:AW_PICKER_COMPILE_ONLY) { \'compiled\'; exit 0 }',
+    '  [AwPicker]::Pick($env:AW_PICKER_TITLE, $env:AW_PICKER_START)',
+    '} catch {',
+    '  if ($env:AW_PICKER_COMPILE_ONLY) { throw }',
+    '  Add-Type -AssemblyName System.Windows.Forms',
+    '  $f = New-Object System.Windows.Forms.FolderBrowserDialog',
+    '  $f.Description = $env:AW_PICKER_TITLE',
+    '  if ($env:AW_PICKER_START) { $f.SelectedPath = $env:AW_PICKER_START }',
+    '  $owner = New-Object System.Windows.Forms.Form -Property @{TopMost = $true}',
+    '  if ($f.ShowDialog($owner) -eq \'OK\') { $f.SelectedPath }',
+    '}',
+  ].join('\n');
+}
+
+export const WIN_PICKER_CS = `
+using System;
+using System.Runtime.InteropServices;
+public static class AwPicker {
+  [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")] class FileOpenDialogCo {}
+  [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IShellItem {
+    void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
+    void GetParent(out IShellItem ppsi);
+    void GetDisplayName(uint sigdn, [MarshalAs(UnmanagedType.LPWStr)] out string name);
+    void GetAttributes(uint mask, out uint attribs);
+    void Compare(IShellItem psi, uint hint, out int order);
+  }
+  [ComImport, Guid("42f85136-db7e-439c-85f1-e4075d135fc8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IFileDialog {
+    [PreserveSig] int Show(IntPtr parent);
+    void SetFileTypes(uint c, IntPtr specs);
+    void SetFileTypeIndex(uint i);
+    void GetFileTypeIndex(out uint i);
+    void Advise(IntPtr events, out uint cookie);
+    void Unadvise(uint cookie);
+    void SetOptions(uint fos);
+    void GetOptions(out uint fos);
+    void SetDefaultFolder(IShellItem si);
+    void SetFolder(IShellItem si);
+    void GetFolder(out IShellItem si);
+    void GetCurrentSelection(out IShellItem si);
+    void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string name);
+    void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string name);
+    void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string title);
+    void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
+    void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
+    void GetResult(out IShellItem si);
+  }
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+  static extern void SHCreateItemFromParsingName(string path, IntPtr pbc, ref Guid riid, out IShellItem item);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  public static string Pick(string title, string start) {
+    IFileDialog d = (IFileDialog)new FileOpenDialogCo();
+    uint opts; d.GetOptions(out opts);
+    d.SetOptions(opts | 0x20 | 0x40); // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
+    if (!string.IsNullOrEmpty(title)) d.SetTitle(title);
+    if (!string.IsNullOrEmpty(start)) {
+      try { Guid g = typeof(IShellItem).GUID; IShellItem si; SHCreateItemFromParsingName(start, IntPtr.Zero, ref g, out si); d.SetFolder(si); } catch {}
+    }
+    int hr = d.Show(GetForegroundWindow());
+    if (hr != 0) return "";
+    IShellItem res; d.GetResult(out res);
+    string p; res.GetDisplayName(0x80058000, out p); // SIGDN_FILESYSPATH
+    return p;
+  }
+}
+`;
 
 function split(out) {
   return String(out || '')

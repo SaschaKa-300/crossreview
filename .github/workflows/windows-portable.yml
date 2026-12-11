@@ -1,0 +1,50 @@
+name: Windows portable
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: git config --global user.email ci@example.com && git config --global user.name CI
+      - name: Build the portable folder
+        run: node scripts/build-portable.mjs ${{ matrix.arch }}
+      - name: Test the packaged app with its own node.exe
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          $d = "dist/Crossreview-windows-x64"
+          Copy-Item -Recurse test "$d/app/test"
+          & "$d/node/node.exe" --test --test-concurrency=1 "$d/app/test/e2e.test.js" "$d/app/test/smoke.test.js"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Remove-Item -Recurse -Force "$d/app/test"
+      - name: Zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist/Crossreview-windows-${{ matrix.arch }}" -DestinationPath "dist/Crossreview-windows-${{ matrix.arch }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Crossreview-windows-${{ matrix.arch }}
+          path: dist/Crossreview-windows-${{ matrix.arch }}.zip
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view $env:GITHUB_REF_NAME 2>$null; if ($LASTEXITCODE -ne 0) { gh release create $env:GITHUB_REF_NAME --title "Crossreview $env:GITHUB_REF_NAME" --notes "Portable Windows builds: download, unzip, double-click Start Crossreview.cmd." }
+          gh release upload $env:GITHUB_REF_NAME "dist/Crossreview-windows-${{ matrix.arch }}.zip" --clobber

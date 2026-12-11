@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node server/index.js",
     "postinstall": "node scripts/fix-pty.js",
-    "test": "node --test --test-concurrency=1 test/core.test.js test/smoke.test.js"
+    "test": "node --test --test-concurrency=1 test/core.test.js test/smoke.test.js test/e2e.test.js"
   },
   "engines": {
     "node": ">=20"
@@ -41,6 +41,7 @@
     "README.md",
     "LICENSE",
     "SECURITY.md",
+    "WINDOWS.md",
     "docs/"
   ],
   "os": [

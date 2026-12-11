@@ -10,7 +10,7 @@ import { loadConfig, saveConfig, resolveRepos, expandHome, CONFIG_PATH, CONFIG_D
 import { TerminalManager } from './pty.js';
 import { repoStatus, fileDiff, isInside } from './git.js';
 import { JobRunner } from './jobs.js';
-import { COMMIT_COMMAND, resolveCommand, clearResolveCache, candidatesFor, inheritedAgentVars, summarizeVars } from './env.js';
+import { COMMIT_COMMAND, resolveCommand, clearResolveCache, candidatesFor, inheritedAgentVars, summarizeVars, loginWhich } from './env.js';
 import { usageFor, kindOf, claudeLaunchExtras } from './usage.js';
 import { pickFolders } from './picker.js';
 import { nameThread } from './naming.js';
@@ -384,6 +384,7 @@ app.post('/api/threads', wrap((req, res) => {
   const prev = Object.values(threads).filter((t) => t.repo === sp.key).sort((a, b) => b.updatedAt - a.updatedAt)[0];
   const t = newThread({ repo: sp.key, root: sp.root, title: req.body.title || '', prev });
   threads[t.id] = t;
+  ctxFor(t.id); // picks a dev and reviewers among the enabled agents
   saveThreads(threads);
   broadcast({ type: 'thread', thread: t });
   res.json(t);
@@ -522,7 +523,8 @@ app.get('/api/doctor', wrap(async (req, res) => {
     const program = String(a.command || '').trim().split(/\s+/)[0];
     return { id: a.id, name: a.name, command: a.command, ...r, alternatives: program.includes('/') ? [] : candidatesFor(program) };
   }));
-  res.json({ agents, inheritedVars: inheritedAgentVars(), inheritedSummary: summarizeVars(inheritedAgentVars()), shell: process.env.SHELL || '' });
+  const git = await loginWhich('git');
+  res.json({ agents, git, inheritedVars: inheritedAgentVars(), inheritedSummary: summarizeVars(inheritedAgentVars()), shell: process.env.SHELL || '' });
 }));
 
 app.get('/api/running', (req, res) => res.json(runningByThread()));
@@ -571,17 +573,43 @@ wss.on('connection', (ws) => {
   ws.on('close', () => { clients.delete(ws); terms.detach(ws); });
 });
 
+function openBrowser(url) {
+  import('node:child_process').then(({ spawn }) => {
+    const go = (cmd, args) => spawn(cmd, args, { stdio: 'ignore', detached: true, windowsHide: true }).on('error', () => {}).unref();
+    if (process.platform === 'darwin') return go('open', [url]);
+    if (process.platform !== 'win32') return go('xdg-open', [url]);
+    // On Windows, open as an app window (no tabs, so Ctrl+Shift+T and friends reach Crossreview).
+    const pf = [process.env['ProgramFiles(x86)'], process.env.ProgramFiles, process.env.LOCALAPPDATA].filter(Boolean);
+    const browsers = pf.flatMap((d) => [path.join(d, 'Microsoft/Edge/Application/msedge.exe'), path.join(d, 'Google/Chrome/Application/chrome.exe')]);
+    const app = cfg.openAs !== 'tab' && browsers.find((b) => fs.existsSync(b));
+    if (app) go(app, [`--app=${url}`]);
+    else go('cmd', ['/c', 'start', '', url]);
+  });
+}
+
+server.on('error', async (err) => {
+  if (err.code !== 'EADDRINUSE') throw err;
+  // Already running (e.g. the start script was double-clicked twice): just open it.
+  const url = `http://127.0.0.1:${PORT}`;
+  const ours = await fetch(`${url}/api/state`).then((r) => r.ok).catch(() => false);
+  if (ours) {
+    console.log(`\n  Crossreview is already running at ${url}\n`);
+    if (process.argv.includes('--open')) openBrowser(url);
+    setTimeout(() => process.exit(0), 1500);
+  } else {
+    console.error(`\n  Port ${PORT} is in use by another program. Start with PORT=4778 (or set "port" in ${CONFIG_PATH}).\n`);
+    process.exit(1);
+  }
+});
+
 server.listen(PORT, HOST, () => {
   console.log(`\n  Crossreview running at http://localhost:${PORT}\n  Config: ${CONFIG_PATH}\n`);
   const leaked = inheritedAgentVars();
   if (leaked.length) {
     console.log(`  Note: started with ${summarizeVars(leaked)} set. Agent terminals get a clean login environment, so these are not passed on.\n`);
   }
-  if (process.argv.includes('--open')) {
-    const url = `http://localhost:${PORT}`;
-    const [cmd, args] = process.platform === 'darwin' ? ['open', [url]] : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : ['xdg-open', [url]];
-    import('node:child_process').then(({ spawn }) => spawn(cmd, args, { stdio: 'ignore', detached: true, windowsHide: true }).unref());
-  }
+  if (process.platform === 'win32') console.log('  Keep this window open while you use Crossreview. Closing it stops the agents.\n');
+  if (process.argv.includes('--open')) openBrowser(`http://127.0.0.1:${PORT}`);
 });
 
 const shutdown = () => { terms.flushAll(); terms.killAll(); process.exit(0); };

@@ -86,12 +86,14 @@ function candidates(name) {
   if (IS_WIN) {
     const appData = process.env.APPDATA || path.join(home, 'AppData/Roaming');
     const local = process.env.LOCALAPPDATA || path.join(home, 'AppData/Local');
-    const exts = ['.exe', '.cmd', '.ps1'];
+    const exts = ['.exe', '.cmd', '.bat'];
     const dirs = [
       path.join(home, '.local/bin'), path.join(appData, 'npm'), path.join(home, '.bun/bin'), path.join(home, 'scoop/shims'),
       path.join(local, 'Programs', name), path.join(local, 'Programs', name, 'bin'), path.join(home, `.${name}`, 'bin'),
-      path.join(local, 'Microsoft/WinGet/Links'), path.join(home, '.volta/bin'),
-      ...(name === 'agy' ? [path.join(local, 'Programs/Antigravity/bin'), path.join(home, '.antigravity/bin')] : []),
+      path.join(local, name, 'bin'), path.join(local, `${name}-cli`), path.join(local, 'Microsoft/WinGet/Links'),
+      path.join(home, '.volta/bin'), path.join(local, 'pnpm'), path.join(process.env.ProgramData || 'C:/ProgramData', 'chocolatey/bin'),
+      ...(name === 'agy' ? [path.join(local, 'agy/bin'), path.join(local, 'Programs/Antigravity/bin'), path.join(home, '.antigravity/bin')] : []),
+      ...(name === 'copilot' ? [path.join(local, 'copilot-cli')] : []),
       ...(name === 'codex' ? globDirs(path.join(home, '.vscode/extensions'), 'bin/windows-x86_64') : []),
     ];
     return dirs.flatMap((d) => exts.map((e) => path.join(d, name + e)));
@@ -140,11 +142,11 @@ function isExec(p) {
 export function loginWhich(name) {
   const shell = defaultShell();
   const args = IS_WIN
-    ? ['-NoLogo', '-NonInteractive', '-Command', `(Get-Command ${psQuote(name)} -ErrorAction SilentlyContinue | Select-Object -First 1).Source`]
+    ? ['-NoLogo', '-NonInteractive', '-Command', `(Get-Command ${psQuote(name)} -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source`]
     : ['-l', '-i', '-c', `command -v -- ${shQuote(name)}`];
   return new Promise((resolve) => {
     execFile(shell, args, { env: cleanEnv(), timeout: 15000 }, (err, stdout) => {
-      const line = (stdout || '').trim().split('\n').pop() || '';
+      const line = (stdout || '').trim().split(/\r?\n/).pop()?.trim() || '';
       resolve(!err && line ? line : '');
     });
   });
@@ -195,11 +197,14 @@ export function agentLaunchScript(command, name = command) {
   const m = String(command || '').trim().match(/^(\S+)(.*)$/s);
   if (!m) return '';
   const [, program, rest] = m;
-  if (program.includes('/') || program.includes('\\')) return IS_WIN ? `& ${command}` : command;
+  if (program.includes('/') || program.includes('\\')) return IS_WIN ? `& ${/^['"]/.test(program) ? command : psQuote(program) + rest}` : command;
   const hit = candidates(program).find(isExec);
   if (IS_WIN) {
+    // Only look for programs (.exe/.cmd/.bat), not .ps1 shims: npm installs both, and the .ps1 one
+    // fails on machines whose execution policy blocks scripts (the default on Windows clients).
     const msg = `"${program}" was not found on PATH or in the usual install folders. Install it, or set the full path for ${name} in Settings, then press the restart button.`;
-    return `if (Get-Command ${psQuote(program)} -ErrorAction SilentlyContinue) { ${command} } ${hit ? `else { & ${psQuote(hit)}${rest} }` : `else { Write-Host ${psQuote(msg)} -ForegroundColor Yellow }`}`;
+    const find = `$aw = Get-Command ${psQuote(program)} -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1`;
+    return `${find}; if ($aw) { & $aw.Source${rest} } ${hit ? `else { & ${psQuote(hit)}${rest} }` : `else { Write-Host ${psQuote(msg)} -ForegroundColor Yellow }`}`;
   }
   const missing = [
     `printf '\\n\\033[33m%s\\033[0m\\n' ${shQuote(`"${program}" was not found on your shell PATH or in the usual install folders.`)}`,

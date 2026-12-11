@@ -1,0 +1,119 @@
+// End to end, on every OS in CI (including Windows): start the server with a fake agent CLI found on
+// PATH, chat with it through the WebSocket, let it name the thread, see the diff, and commit.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import WebSocket from 'ws';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const IS_WIN = process.platform === 'win32';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, ms, what) {
+  const end = Date.now() + ms;
+  let last;
+  while (Date.now() < end) {
+    try { last = await fn(); if (last) return last; } catch (e) { last = e; }
+    await sleep(250);
+  }
+  throw new Error(`timed out waiting for ${what}; last: ${last}`);
+}
+
+test('chat, auto-name, diff and commit with a fake agent', { timeout: 120000 }, async () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cr-e2e-')));
+  const home = path.join(tmp, 'home');
+  const ws = path.join(tmp, 'ws');
+  const repo = path.join(ws, 'app');
+  const bin = path.join(tmp, 'bin');
+  for (const d of [home, repo, bin]) fs.mkdirSync(d, { recursive: true });
+  const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('config', 'user.email', 'e2e@example.com');
+  git('config', 'user.name', 'E2E');
+  fs.writeFileSync(path.join(repo, 'login.js'), 'export const ok = 1;\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'init');
+
+  const fake = path.join(root, 'test/fixtures/fake-agent.mjs');
+  let command;
+  if (IS_WIN) {
+    // Like an npm-installed CLI: a .cmd shim on PATH, found by name.
+    fs.writeFileSync(path.join(bin, 'fakeagent.cmd'), `@"${process.execPath}" "${fake}" %*\r\n`);
+    command = 'fakeagent';
+  } else {
+    fs.writeFileSync(path.join(bin, 'fakeagent'), `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`, { mode: 0o755 });
+    command = path.join(bin, 'fakeagent');
+  }
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
+    workspaceRoot: ws,
+    agents: [{ id: 'fake', name: 'Fake', command, nameCommand: `${command} -p {prompt}`, enabled: true }],
+  }));
+
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const env = { ...process.env, AW_HOME: home, PORT: String(port), CROSSREVIEW_NAME_DELAY_MS: '300' };
+  if (IS_WIN) env.PATH = `${bin};${env.PATH || env.Path}`;
+  const server = spawn(process.execPath, [path.join(root, 'server/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let log = '';
+  server.stdout.on('data', (d) => { log += d; });
+  server.stderr.on('data', (d) => { log += d; });
+  const base = `http://127.0.0.1:${port}`;
+  const H = { 'Content-Type': 'application/json', 'X-Workbench': '1', Origin: base };
+  const api = async (method, url, body) => {
+    const r = await fetch(base + url, { method, headers: H, body: body && JSON.stringify(body) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(`${method} ${url}: ${JSON.stringify(j)}`);
+    return j;
+  };
+  let sock;
+  try {
+    await until(() => log.includes('running at'), 20000, `server start (log: ${log})`);
+    const st = await api('GET', '/api/state');
+    const r = st.repos.find((x) => x.name === 'app');
+    assert.ok(r, `repo discovered: ${JSON.stringify(st.repos)}`);
+
+    const thread = await api('POST', '/api/threads', { repo: r.path });
+    assert.equal(thread.dev, 'fake');
+    const id = `${thread.id}|fake`;
+    sock = new WebSocket(`ws://127.0.0.1:${port}/ws`, { origin: base });
+    let out = '';
+    sock.on('message', (m) => { const x = JSON.parse(m); if (x.type === 'output' || x.data) out += x.data || ''; });
+    await new Promise((res, rej) => { sock.on('open', res); sock.on('error', rej); });
+    sock.send(JSON.stringify({ type: 'attach', id, cols: 100, rows: 30 }));
+    await until(() => out.includes('FAKE READY'), 30000, `agent start (output: ${JSON.stringify(out.slice(-800))})`);
+
+    for (const msg of ['please fix the login bug', 'and add a test', 'thanks']) {
+      sock.send(JSON.stringify({ type: 'input', id, data: msg }));
+      sock.send(JSON.stringify({ type: 'input', id, data: '\r' }));
+      await until(() => out.includes(`you said: ${msg}`), 10000, `echo of "${msg}"`);
+    }
+    const named = await until(async () => (await api('GET', `/api/threads/${thread.id}`)).title, 40000, 'thread title');
+    assert.equal(named, 'Fix the login bug');
+
+    fs.writeFileSync(path.join(repo, 'login.js'), 'export const ok = 2;\n');
+    fs.writeFileSync(path.join(repo, 'login.test.js'), 'test\n');
+    const changes = await api('GET', '/api/changes');
+    const files = changes.find((x) => x.name === 'app').files.map((f) => f.path).sort();
+    assert.deepEqual(files, ['login.js', 'login.test.js']);
+    const diff = await api('GET', `/api/diff?repo=${encodeURIComponent(r.path)}&file=login.js`);
+    assert.match(JSON.stringify(diff), /ok = 2/);
+
+    await api('POST', '/api/jobs', { repo: r.path, kind: 'commit', message: 'Fix "login" bug & add test' });
+    await until(() => git('log', '-1', '--format=%s') === 'Fix "login" bug & add test', 30000, 'commit');
+  } finally {
+    sock?.close();
+    server.kill();
+    await sleep(500);
+    if (process.exitCode && log) console.log(log);
+  }
+});
+
+test('Windows folder picker code compiles', { skip: !IS_WIN }, async () => {
+  const { winPickerScript, WIN_PICKER_CS } = await import('../server/picker.js');
+  const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-Command', winPickerScript()], {
+    env: { ...process.env, AW_PICKER_CS: WIN_PICKER_CS, AW_PICKER_COMPILE_ONLY: '1' }, encoding: 'utf8',
+  });
+  assert.match(out, /compiled/);
+});

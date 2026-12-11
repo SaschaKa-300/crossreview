@@ -4,6 +4,14 @@ import { WebLinksAddon } from '/vendor/addon-web-links/lib/addon-web-links.mjs';
 
 // ---------------------------------------------------------------- helpers
 const $ = (s, el = document) => el.querySelector(s);
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+/** Shortcut labels: ⌃⇧R on a Mac, Ctrl+Shift+R elsewhere. */
+const keyLabel = (s) => (IS_MAC ? s : String(s).replace(/⌃⇧/g, 'Ctrl+Shift+').replace(/⌥(?=[0-9A-Z])/g, 'Alt+').replace(/⌥/g, 'Alt').replace(/⌘/g, 'Ctrl+'));
+function localizeKeys(root = document) {
+  if (IS_MAC) return;
+  for (const el of root.querySelectorAll('[title]')) el.title = keyLabel(el.title);
+  for (const el of root.querySelectorAll('kbd')) el.textContent = keyLabel(el.textContent);
+}
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -173,7 +181,7 @@ function buildPanes() {
     wrap.append(el);
 
     const term = new Terminal({
-      fontFamily: "'JetBrains Mono', 'SF Mono', Menlo, monospace",
+      fontFamily: "'JetBrains Mono', 'SF Mono', Menlo, 'Cascadia Mono', Consolas, monospace",
       fontSize: Number(localStorage.getItem('aw.fontSize')) || 12.5,
       cursorBlink: true,
       scrollback: 10000,
@@ -185,6 +193,22 @@ function buildPanes() {
     term.loadAddon(fit);
     term.loadAddon(new WebLinksAddon());
     term.open(body);
+    if (!IS_MAC) {
+      // Windows/Linux habits: Ctrl+C copies when text is selected (else it interrupts), Ctrl+V and
+      // Ctrl+Shift+V paste, Ctrl+Shift+C copies.
+      term.attachCustomKeyEventHandler((e) => {
+        if (e.type !== 'keydown' || !e.ctrlKey || e.altKey || e.metaKey) return true;
+        const k = e.key.toLowerCase();
+        if (k === 'c' && (e.shiftKey || term.hasSelection())) {
+          if (term.hasSelection()) navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
+          if (!e.shiftKey) term.clearSelection();
+          e.preventDefault();
+          return false;
+        }
+        if (k === 'v') return false; // let the browser's paste event reach the terminal
+        return true;
+      });
+    }
     term.onData((data) => send({ type: 'input', id: termId(agent.id), data }));
     term.textarea?.addEventListener('focus', () => setActive(agent.id, false));
     const pane = { term, fit, el, marker: null };
@@ -599,7 +623,7 @@ async function requestReview() {
       body.unshift(h('div', { class: 'empty', style: { padding: 0 } }, `${fileCount} changed file(s) in scope.`));
       modal({
         title: `Request review · round ${L.round}`, body,
-        actions: [{ label: 'Cancel' }, { label: 'Send ⌘↵', class: 'primary', onClick: () => doReview(reviewers, custom, Object.fromEntries(reviewers.map((id) => [id, areas[id].value]))) }],
+        actions: [{ label: 'Cancel' }, { label: keyLabel('Send ⌘↵'), class: 'primary', onClick: () => doReview(reviewers, custom, Object.fromEntries(reviewers.map((id) => [id, areas[id].value]))) }],
       });
     } else {
       await doReview(reviewers, custom);
@@ -637,7 +661,7 @@ async function sendFeedback({ forcePreview = false } = {}) {
     }
     modal({
       title: `Send round ${L.round} reviews to ${agentName(L.dev)}`, body,
-      actions: [{ label: 'Cancel' }, { label: 'Send ⌘↵', class: 'primary', onClick: () => doFeedback({ custom, text: area.value }).catch((e) => { toast(e.message, 'err'); return false; }) }],
+      actions: [{ label: 'Cancel' }, { label: keyLabel('Send ⌘↵'), class: 'primary', onClick: () => doFeedback({ custom, text: area.value }).catch((e) => { toast(e.message, 'err'); return false; }) }],
     });
   } catch (e) { toast(e.message, 'err'); }
 }
@@ -706,7 +730,7 @@ async function runJob(repo, kind) {
     modal({
       title: `Deploy ${repo.name}?`,
       body: [h('div', {}, 'This runs:'), h('pre', { class: 'code', style: { padding: '8px', whiteSpace: 'pre-wrap' } }, cmd), h('div', { class: 'empty', style: { padding: 0 } }, `in ${repo.path}`)],
-      actions: [{ label: 'Cancel' }, { label: 'Deploy ⌘↵', class: 'primary', onClick: go }],
+      actions: [{ label: 'Cancel' }, { label: keyLabel('Deploy ⌘↵'), class: 'primary', onClick: go }],
     });
   } else go();
 }
@@ -718,7 +742,7 @@ function commitDialog(repo) {
     title: `Commit all changes in ${repo.name}`,
     body: [field('Message', input, 'runs git add -A && git commit'), h('div', { class: 'empty', style: { padding: 0 } }, `${repo.files.length} file(s) on ${repo.branch}`)],
     actions: [{ label: 'Cancel' }, {
-      label: 'Commit ⌘↵', class: 'primary',
+      label: keyLabel('Commit ⌘↵'), class: 'primary',
       onClick: () => api('POST', '/api/jobs', { repo: repo.path, kind: 'commit', message: input.value }).catch((e) => { toast(e.message, 'err'); return false; }),
     }],
   });
@@ -891,6 +915,10 @@ function settingsDialog() {
           : h('span', { class: 'st-D' }, `✕ "${a.command.split(/\s+/)[0]}" not found`);
         doctorOut.append(h('div', { class: 'doctor-row' }, h('b', {}, a.name), status,
           ...a.alternatives.filter((p) => p !== a.program).map((p) => h('button', { class: 'ghost small', title: 'Use this binary', onclick: () => { row.command.value = p + (a.command.match(/\s.*$/s)?.[0] || ''); } }, `use ${p}`))));
+      }
+      if (!d.git) {
+        doctorOut.append(h('div', { class: 'st-D', style: { padding: '4px 0 0' } },
+          'git was not found. The Changes list, diffs and commits need it. Install Git (on Windows: Git for Windows, which Claude Code also needs) and restart Crossreview.'));
       }
       if (d.inheritedVars.length) {
         doctorOut.append(h('div', { class: 'empty', style: { padding: '4px 0 0' } },
@@ -1067,7 +1095,7 @@ function renderThreadTabs() {
       live ? h('span', { class: 'live', title: 'Agents are producing output' }) : null,
       h('button', { class: 'tx', title: 'Close thread (stops its agents; it stays in Threads history)', onclick: (e) => { e.stopPropagation(); closeThread(t.id); } }, '✕')));
   }
-  bar.append(h('button', { class: 'ttab-new', title: 'New thread in this repo (⌃⇧T)', onclick: () => newThread() }, '+'));
+  bar.append(h('button', { class: 'ttab-new', title: keyLabel('New thread in this repo (⌃⇧T)'), onclick: () => newThread() }, '+'));
 }
 
 function deleteThread(t) {
@@ -1298,6 +1326,7 @@ function wireUi() {
 }
 
 wireUi();
+localizeKeys();
 {
   const st = await api('GET', '/api/state');
   S.repos = st.repos;
