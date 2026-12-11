@@ -2,7 +2,7 @@ import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import pty from 'node-pty';
-import { cleanEnv, defaultShell, agentLaunchScript } from './env.js';
+import { cleanEnv, defaultShell, agentLaunchScript, terminalArgs } from './env.js';
 
 const SCROLLBACK_BYTES = 400_000;
 
@@ -54,12 +54,10 @@ export class TerminalManager {
     const dir = cwd && fs.existsSync(cwd) ? cwd : os.homedir();
     // Run the agent CLI inside an interactive login shell so PATH, nvm, aliases etc. match
     // the user's normal terminal. When the CLI exits you are left at a shell prompt.
-    const args = command
-      ? ['-l', '-i', '-c', `${agentLaunchScript(command, name || id)}; exec ${shell} -l -i`]
-      : ['-l', '-i'];
+    const args = terminalArgs(command ? agentLaunchScript(command, name || id) : '');
     const env = cleanEnv(extraEnv);
     const proc = pty.spawn(shell, args, { name: 'xterm-256color', cols, rows, cwd: dir, env });
-    const term = { id, proc, buffer: previous, total: previous.length, transcript, dirty: !!previous, mark: null, clients: new Set(), cols, rows, cwd: dir, command, exited: false, lastOutput: Date.now() };
+    const term = { id, proc, startedAt: Date.now(), buffer: previous, total: previous.length, transcript, dirty: !!previous, mark: null, clients: new Set(), cols, rows, cwd: dir, command, exited: false, lastOutput: Date.now() };
     proc.onData((data) => {
       term.buffer += data;
       term.total += data.length;
@@ -129,7 +127,7 @@ export class TerminalManager {
   }
 
   status() {
-    return [...this.terms.values()].map((t) => ({ id: t.id, cwd: t.cwd, exited: t.exited, lastOutput: t.lastOutput }));
+    return [...this.terms.values()].map((t) => ({ id: t.id, cwd: t.cwd, exited: t.exited, lastOutput: t.lastOutput, pid: t.proc.pid, startedAt: t.startedAt, command: t.command }));
   }
 
   killAll() {

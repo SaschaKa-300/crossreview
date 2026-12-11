@@ -14,6 +14,10 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
 - **Three real terminals.** Each agent runs its actual CLI (`claude`, `codex`, `agy`) in a PTY inside your login shell, so
   auth, slash commands, permissions and keybindings behave exactly as in your normal terminal. Terminals keep running
   when you reload the tab or switch threads.
+- **Agents remember their conversation.** Reopening a closed thread, or restarting the workbench, resumes each pane's
+  conversation: Claude Code with `--resume <session id>` (the id is fixed when the pane starts and follows `/clear` or
+  `/resume`), Codex with `codex resume <session id>` (read from the session file the codex process has open).
+  Antigravity has no readable conversation id, so `agy --continue` is used only for the thread that used it last.
 - **Plan limits left.** Pane headers show how much of the 5-hour and weekly limit is left for Claude Code (from its
   status line data, Pro/Max/Ultra plans, after its first reply) and Codex (from its session files). Antigravity does
   not expose its limits, so it shows "limits —".
@@ -47,7 +51,8 @@ npm install
 npm start            # or: npm start -- --open   (opens the browser)
 ```
 
-Open <http://localhost:4777>. In Chrome or Edge you can use **Install app** in the address bar to get it as its own
+Open <http://localhost:4777>. Add repos with **+ repo** (opens the Finder / Explorer folder picker; pick several at
+once). In Chrome or Edge you can use **Install app** in the address bar to get it as its own
 window in the Dock.
 
 On first start it creates `~/.agent-workbench/config.json`. Set **Workspace root** in ⚙ Settings to the folder that

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { cleanEnv, defaultShell } from './env.js';
+import { cleanEnv, defaultShell, jobArgs } from './env.js';
 
 /** Runs push / deploy / commit commands in a repo and streams output to all clients. */
 export class JobRunner {
@@ -15,7 +15,7 @@ export class JobRunner {
     const shell = defaultShell();
     const child = args
       ? spawn(command, args, { cwd, env: fullEnv })
-      : spawn(shell, ['-l', '-i', '-c', command], { cwd, env: fullEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+      : spawn(shell, jobArgs(command), { cwd, env: fullEnv, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     const job = { id, title, cwd, command: args ? [command, ...args].join(' ') : command, output: '', status: 'running', started: Date.now() };
     this.jobs.set(id, job);
     this.broadcast({ type: 'job', job: { ...job } });

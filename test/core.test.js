@@ -84,3 +84,25 @@ test('usage: codex rollout and claude status line files', async () => {
   assert.deepEqual(u.codex.windows.map((w) => [w.label, w.leftPct]), [['5h', 70], ['week', 10]]);
   assert.equal(u.agy.available, false);
 });
+
+test('resume commands per agent', async () => {
+  const { resumeCommand, writePaneSession } = await import('../server/sessions.js');
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-claude-'));
+  process.env.CLAUDE_CONFIG_DIR = fakeHome;
+  const first = resumeCommand({ command: 'claude' }, 't1|claude');
+  const id = first.command.match(/--session-id (\S+)/)[1];
+  assert.equal(first.resumed, false);
+  // Once the conversation file exists, the same pane resumes it.
+  fs.mkdirSync(path.join(fakeHome, 'projects/-tmp-x'), { recursive: true });
+  fs.writeFileSync(path.join(fakeHome, `projects/-tmp-x/${id}.jsonl`), '{}\n');
+  assert.equal(resumeCommand({ command: 'claude' }, 't1|claude').command, `claude --resume ${id}`);
+
+  const rollout = path.join(fakeHome, 'rollout.jsonl');
+  fs.writeFileSync(rollout, '{}');
+  writePaneSession('t1|codex', { codex: 'abc-123', codexFile: rollout });
+  assert.equal(resumeCommand({ command: 'codex --full-auto' }, 't1|codex').command, 'codex resume abc-123 --full-auto');
+
+  writePaneSession('t1|agy', { agyUsed: true });
+  assert.equal(resumeCommand({ command: 'agy' }, 't1|agy', { threadId: 't1', lastAgyThread: 't1' }).command, 'agy --continue');
+  assert.equal(resumeCommand({ command: 'agy' }, 't1|agy', { threadId: 't1', lastAgyThread: 't2' }).command, 'agy');
+});

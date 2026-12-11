@@ -9,8 +9,10 @@ import { loadConfig, saveConfig, resolveRepos, expandHome, CONFIG_PATH, CONFIG_D
 import { TerminalManager } from './pty.js';
 import { repoStatus, fileDiff, isInside } from './git.js';
 import { JobRunner } from './jobs.js';
-import { resolveCommand, clearResolveCache, candidatesFor, inheritedAgentVars, summarizeVars } from './env.js';
+import { COMMIT_COMMAND, resolveCommand, clearResolveCache, candidatesFor, inheritedAgentVars, summarizeVars } from './env.js';
 import { usageFor, kindOf, claudeLaunchExtras } from './usage.js';
+import { pickFolders } from './picker.js';
+import { resumeCommand, paneSessionFile, scanCodexSessions, noteAgyUse, lastAgyThread } from './sessions.js';
 import { loadThreads, saveThreads, newThread, buildReviewPrompts, buildFeedbackPrompt, reviewStatus } from './loop.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -60,13 +62,33 @@ const TRANSCRIPTS = path.join(CONFIG_DIR, 'transcripts');
 const transcriptPath = (threadId, agentId) => path.join(TRANSCRIPTS, `${threadId.replace(/[^\w-]/g, '_')}--${agentId}.log`);
 /** How to launch an agent: claude panes get a status line that reports plan limits to us. */
 function launchSpec(agent, ws, shellOnly = false) {
+  const tid = termId(ws, agent?.id);
   const spec = { command: shellOnly ? '' : agent?.command, name: agent?.name, cwd: agentCwd(agent, ws), transcript: transcriptPath(ws.key, agent?.id), env: {} };
-  if (!shellOnly && cfg.trackUsage !== false && kindOf(agent?.command) === 'claude') {
-    const x = claudeLaunchExtras();
-    spec.command += x.flags;
-    spec.env = x.env;
+  if (shellOnly || !agent) return spec;
+  // Pick up the conversation this pane had before (after a restart or reopening a closed thread).
+  if (cfg.resumeSessions !== false) spec.command = resumeCommand(agent, tid, { threadId: ws.key, lastAgyThread: lastAgyThread() }).command;
+  if (kindOf(agent.command) === 'claude') {
+    spec.env.AW_PANE_SESSION_FILE = paneSessionFile(tid);
+    if (cfg.trackUsage !== false) {
+      const x = claudeLaunchExtras();
+      spec.command += x.flags;
+      Object.assign(spec.env, x.env);
+    }
   }
   return spec;
+}
+
+// Codex doesn't tell us its session id, so look at which session file each codex pane has open.
+setInterval(() => {
+  const panes = terms.status()
+    .filter((t) => !t.exited && kindOf(agentById(parseTermId(t.id).agentId)?.command) === 'codex')
+    .map((t) => ({ termId: t.id, pid: t.pid, cwd: t.cwd, startedAt: t.startedAt }));
+  scanCodexSessions(panes).catch(() => {});
+}, 10000).unref();
+
+function noteInput(id) {
+  const { key, agentId } = parseTermId(id);
+  if (kindOf(agentById(agentId)?.command) === 'agy') noteAgyUse(id, key);
 }
 function ensureAgent(ws, agentId, size = {}) {
   return terms.ensure(termId(ws, agentId), { ...launchSpec(agentById(agentId), ws), ...size });
@@ -141,6 +163,26 @@ app.post('/api/repos', wrap((req, res) => {
   saveConfig(cfg);
   broadcast({ type: 'config-changed' });
   res.json({ ok: true });
+}));
+
+// Native Finder / Explorer folder picker.
+app.post('/api/pick-folder', wrap(async (req, res) => {
+  const paths = await pickFolders({ prompt: req.body.prompt || 'Choose a folder', multiple: !!req.body.multiple, start: req.body.start || workspaceRoot() });
+  res.json({ paths });
+}));
+
+app.post('/api/repos/many', wrap((req, res) => {
+  const added = [];
+  for (const raw of req.body.paths || []) {
+    const p = path.resolve(expandHome(String(raw)));
+    if (!fs.existsSync(p)) continue;
+    const e = repoEntry(p);
+    delete e.hidden;
+    added.push(p);
+  }
+  saveConfig(cfg);
+  broadcast({ type: 'config-changed' });
+  res.json({ added });
 }));
 
 app.patch('/api/repos', wrap((req, res) => {
@@ -339,6 +381,7 @@ app.post('/api/loop/review', wrap(async (req, res) => {
     const st = reviewStatus(cfg, loop)[id];
     if (st?.ready) fs.rmSync(st.path, { force: true });
     terms.paste(termId(ws, id), prompts[id], cfg.autoSubmit);
+    noteInput(termId(ws, id));
   }
   loop.reviewers = reviewers;
   loop.phase = 'reviewing';
@@ -357,6 +400,7 @@ app.post('/api/loop/feedback', wrap(async (req, res) => {
   const text = req.body.text || prompt;
   ensureAgent(ws, loop.dev);
   terms.paste(termId(ws, loop.dev), text, cfg.autoSubmit);
+  noteInput(termId(ws, loop.dev));
   loop.history.push({ round: loop.round, kind: 'feedback', to: [loop.dev], from: used, custom: req.body.custom || '', at: Date.now() });
   loop.round += 1;
   loop.phase = 'fixing';
@@ -373,7 +417,7 @@ app.post('/api/jobs', wrap((req, res) => {
   if (kind === 'commit') {
     const msg = String(req.body.message || '').trim();
     if (!msg) throw new Error('Commit message is empty');
-    job = jobs.run({ title: `commit · ${repo.name}`, cwd: repo.path, command: 'git add -A && git commit -m "$AW_COMMIT_MSG"', env: { AW_COMMIT_MSG: msg } });
+    job = jobs.run({ title: `commit · ${repo.name}`, cwd: repo.path, command: COMMIT_COMMAND, env: { AW_COMMIT_MSG: msg } });
   } else if (kind === 'push' || kind === 'deploy') {
     const command = repo[kind];
     if (!command) throw new Error(`No ${kind} command configured for ${repo.name}. Set one in the repo settings.`);
@@ -434,7 +478,10 @@ wss.on('connection', (ws) => {
         break;
       }
       case 'detach': terms.detach(ws); ws.watching?.clear(); break; // client switched thread
-      case 'input': terms.write(msg.id, msg.data); break;
+      case 'input':
+        terms.write(msg.id, msg.data);
+        if (msg.data.includes('\r')) noteInput(msg.id);
+        break;
       case 'resize': terms.resize(msg.id, msg.cols, msg.rows); break;
     }
   });
@@ -448,8 +495,9 @@ server.listen(PORT, HOST, () => {
     console.log(`  Note: started with ${summarizeVars(leaked)} set. Agent terminals get a clean login environment, so these are not passed on.\n`);
   }
   if (process.argv.includes('--open')) {
-    const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'start' : 'xdg-open';
-    import('node:child_process').then(({ spawn }) => spawn(opener, [`http://localhost:${PORT}`], { stdio: 'ignore', detached: true }).unref());
+    const url = `http://localhost:${PORT}`;
+    const [cmd, args] = process.platform === 'darwin' ? ['open', [url]] : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : ['xdg-open', [url]];
+    import('node:child_process').then(({ spawn }) => spawn(cmd, args, { stdio: 'ignore', detached: true, windowsHide: true }).unref());
   }
 });
 

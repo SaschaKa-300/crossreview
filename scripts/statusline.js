@@ -19,9 +19,23 @@ try {
     fs.writeFileSync(tmp, JSON.stringify({ rate_limits: data.rate_limits, at: Date.now() }));
     fs.renameSync(tmp, file);
   }
+  // Follow the conversation this pane is in, so reopening the thread resumes it.
+  const paneFile = process.env.AW_PANE_SESSION_FILE;
+  if (paneFile && data.session_id) {
+    let saved = {};
+    try { saved = JSON.parse(fs.readFileSync(paneFile, 'utf8')); } catch {}
+    if (saved.claude !== data.session_id) {
+      fs.mkdirSync(path.dirname(paneFile), { recursive: true });
+      const tmp = `${paneFile}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ ...saved, claude: data.session_id, at: Date.now() }));
+      fs.renameSync(tmp, paneFile);
+    }
+  }
   const user = process.env.AW_USER_STATUSLINE;
   if (user) {
-    const r = spawnSync(process.env.SHELL || '/bin/sh', ['-c', user], { input, encoding: 'utf8', timeout: 5000 });
+    const r = process.platform === 'win32'
+      ? spawnSync(user, { input, encoding: 'utf8', timeout: 5000, shell: true, windowsHide: true })
+      : spawnSync(process.env.SHELL || '/bin/sh', ['-c', user], { input, encoding: 'utf8', timeout: 5000 });
     process.stdout.write(r.stdout || '');
   } else {
     const model = data.model?.display_name || '';

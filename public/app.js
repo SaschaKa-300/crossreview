@@ -780,11 +780,31 @@ function shrinkImage(fileObj, size) {
   });
 }
 
+async function pickFolders(opts) {
+  toast('Opening the folder picker… (check your Dock if it opens behind the browser)');
+  const { paths } = await api('POST', '/api/pick-folder', opts);
+  return paths;
+}
+
 function addRepoDialog() {
-  const input = h('input', { placeholder: '~/Projects/my-repo' });
-  modal({
-    title: 'Add a repo',
-    body: [field('Folder path', input, 'absolute or ~/…')],
+  const input = h('input', { placeholder: '~/Projects/my-repo', style: { flex: 1 } });
+  const close = modal({
+    title: 'Add repos',
+    body: [
+      h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
+        h('button', { class: 'primary', onclick: async () => {
+          try {
+            const paths = await pickFolders({ prompt: 'Choose one or more repo folders', multiple: true });
+            if (!paths.length) return;
+            const { added } = await api('POST', '/api/repos/many', { paths });
+            toast(`Added ${added.map(basename).join(', ')}`, 'ok');
+            close();
+            if (added.length === 1) selectRepo(added[0]);
+          } catch (e) { toast(e.message, 'err'); }
+        } }, navigator.platform.startsWith('Win') ? 'Choose in Explorer…' : 'Choose in Finder…'),
+        h('span', { class: 'empty', style: { padding: 0 } }, 'you can select several folders at once')),
+      field('…or type a path', input, 'absolute or ~/…'),
+    ],
     actions: [{ label: 'Cancel' }, { label: 'Add', class: 'primary', onClick: () => api('POST', '/api/repos', { path: input.value }).catch((e) => { toast(e.message, 'err'); return false; }) }],
   });
 }
@@ -837,7 +857,9 @@ function settingsDialog() {
   modal({
     title: 'Settings',
     body: [
-      field('Workspace root', root, 'agents start here; repos directly inside are auto-detected when none are listed'),
+      field('Workspace root', h('div', { style: { display: 'flex', gap: '6px' } }, Object.assign(root, { style: 'flex:1' }),
+        h('button', { onclick: async () => { try { const [p] = await pickFolders({ prompt: 'Folder that holds your repos', start: root.value }); if (p) root.value = p; } catch (e) { toast(e.message, 'err'); } } }, 'Browse…')),
+        'the folder that holds your repos; git repos directly inside it appear automatically'),
       h('div', { class: 'field' }, h('span', {}, 'Agents'),
         h('div', { class: 'grid3' }, h('span', { class: 'hdr' }, 'Name'), h('span', { class: 'hdr' }, 'Command'), h('span', { class: 'hdr' }, 'Path prefix'), h('span', { class: 'hdr' }, 'Working dir'),
           agentRows.flatMap((r) => [r.name, r.command, r.prefix, r.cwd]))),
