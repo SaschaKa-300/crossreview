@@ -176,3 +176,6 @@ textarea { font-family: var(--mono); font-size: 12px; width: 100%; resize: verti
 @keyframes in { from { transform: translateY(6px); opacity: 0; } }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: #2a313c; border-radius: 6px; border: 2px solid transparent; background-clip: padding-box; }
+.doctor-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 12px; padding: 2px 0; }
+.doctor-row b { min-width: 100px; }
+.doctor-row span { font-family: var(--mono); font-size: 11px; }

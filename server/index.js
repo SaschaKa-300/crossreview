@@ -9,6 +9,7 @@ import { loadConfig, saveConfig, resolveRepos, expandHome, CONFIG_PATH, DEFAULT_
 import { TerminalManager } from './pty.js';
 import { repoStatus, fileDiff, isInside } from './git.js';
 import { JobRunner } from './jobs.js';
+import { resolveCommand, clearResolveCache, candidatesFor, inheritedAgentVars, summarizeVars } from './env.js';
 import { loadLoop, saveLoop, freshLoop, buildReviewPrompts, buildFeedbackPrompt, reviewStatus } from './loop.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -148,7 +149,7 @@ app.get('/api/diff', wrap(async (req, res) => {
 app.post('/api/terminal/:id/restart', wrap((req, res) => {
   const agent = agentById(req.params.id);
   const bare = req.body?.shellOnly;
-  const t = terms.start(req.params.id, { command: bare ? '' : agent?.command, cwd: agentCwd(agent), cols: req.body?.cols, rows: req.body?.rows });
+  const t = terms.start(req.params.id, { command: bare ? '' : agent?.command, name: agent?.name, cwd: agentCwd(agent), cols: req.body?.cols, rows: req.body?.rows });
   for (const c of clients) terms.attach(t.id, c);
   res.json({ ok: true });
 }));
@@ -191,7 +192,7 @@ app.post('/api/loop/review', wrap(async (req, res) => {
   }
   if (req.body.preview) return res.json({ prompts, fileCount });
   for (const id of reviewers) {
-    terms.ensure(id, { command: agentById(id)?.command, cwd: agentCwd(agentById(id)) });
+    terms.ensure(id, { command: agentById(id)?.command, name: agentById(id)?.name, cwd: agentCwd(agentById(id)) });
     // Remove a stale review file from an earlier attempt at the same round.
     const st = reviewStatus(cfg, loop)[id];
     if (st?.ready) fs.rmSync(st.path, { force: true });
@@ -210,7 +211,7 @@ app.post('/api/loop/feedback', wrap(async (req, res) => {
   if (req.body.preview) return res.json({ prompt, used });
   if (!used.length && !req.body.text) throw new Error('No reviews found yet. Wait for the reviewers to finish, or grab their output from the terminal.');
   const text = req.body.text || prompt;
-  terms.ensure(loop.dev, { command: agentById(loop.dev)?.command, cwd: agentCwd(agentById(loop.dev)) });
+  terms.ensure(loop.dev, { command: agentById(loop.dev)?.command, name: agentById(loop.dev)?.name, cwd: agentCwd(agentById(loop.dev)) });
   terms.paste(loop.dev, text, cfg.autoSubmit);
   loop.history.push({ round: loop.round, kind: 'feedback', to: [loop.dev], from: used, custom: req.body.custom || '', at: Date.now() });
   loop.round += 1;
@@ -238,6 +239,17 @@ app.post('/api/jobs', wrap((req, res) => {
   res.json({ id: job.id });
 }));
 
+// ---- Doctor: where each agent CLI is found, as the user's login shell sees it.
+app.get('/api/doctor', wrap(async (req, res) => {
+  clearResolveCache();
+  const agents = await Promise.all(cfg.agents.map(async (a) => {
+    const r = await resolveCommand(a.command);
+    const program = String(a.command || '').trim().split(/\s+/)[0];
+    return { id: a.id, name: a.name, command: a.command, ...r, alternatives: program.includes('/') ? [] : candidatesFor(program) };
+  }));
+  res.json({ agents, inheritedVars: inheritedAgentVars(), inheritedSummary: summarizeVars(inheritedAgentVars()), shell: process.env.SHELL || '' });
+}));
+
 app.get('/api/jobs', (req, res) => res.json(jobs.list()));
 
 // ---- HTTP + WebSocket
@@ -259,7 +271,7 @@ wss.on('connection', (ws) => {
     switch (msg.type) {
       case 'attach': {
         const agent = agentById(msg.id);
-        terms.ensure(msg.id, { command: agent?.command, cwd: agentCwd(agent), cols: msg.cols, rows: msg.rows });
+        terms.ensure(msg.id, { command: agent?.command, name: agent?.name, cwd: agentCwd(agent), cols: msg.cols, rows: msg.rows });
         terms.attach(msg.id, ws);
         terms.resize(msg.id, msg.cols, msg.rows);
         break;
@@ -273,6 +285,10 @@ wss.on('connection', (ws) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`\n  Agent Workbench running at http://localhost:${PORT}\n  Config: ${CONFIG_PATH}\n`);
+  const leaked = inheritedAgentVars();
+  if (leaked.length) {
+    console.log(`  Note: started with ${summarizeVars(leaked)} set. Agent terminals get a clean login environment, so these are not passed on.\n`);
+  }
   if (process.argv.includes('--open')) {
     const opener = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'start' : 'xdg-open';
     import('node:child_process').then(({ spawn }) => spawn(opener, [`http://localhost:${PORT}`], { stdio: 'ignore', detached: true }).unref());

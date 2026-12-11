@@ -111,9 +111,17 @@ can't drive your terminals. Don't expose the port to a network.
 
 ## Troubleshooting
 
+Open ⚙ Settings: the **Agent CLIs** section shows where each CLI was found, as your login shell sees it.
+
+- **"codex was not found"**: the workbench first asks your login shell (`zsh -l -i`, so `.zprofile`, `.zshrc`, conda,
+  nvm all apply), then looks in the usual install folders, including the Codex CLI bundled inside
+  `/Applications/ChatGPT.app`, `~/.local/bin`, Homebrew and nvm. If it is somewhere else, put the full path in
+  the agent's **Command** field and press ↻ on its pane.
+- **Claude Code says "Not logged in" but works in your Terminal**: this happens when the workbench was started from
+  inside another agent session (for example by asking Claude Code to run `npm start`). That session's `CLAUDE_CODE_*`
+  variables used to leak into the panes. Panes now get a clean login environment like a new Terminal window. If it
+  still happens, start the workbench from Terminal.app so the panes can reach your login keychain.
 - **`posix_spawnp failed`**: run `npm rebuild node-pty` (the install script also fixes the helper's permissions).
-- **An agent shows "command not found"**: the pane runs your login shell. Check that `which claude` works in a new
-  terminal, or put the full path in Settings.
 - **The prompt pasted but didn't send**: some CLIs need a moment after a long paste. Press Enter in the pane, or untick
   *Press Enter after pasting* in Settings and always send yourself.
 

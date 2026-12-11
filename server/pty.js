@@ -1,6 +1,7 @@
 import os from 'node:os';
 import fs from 'node:fs';
 import pty from 'node-pty';
+import { cleanEnv, defaultShell, agentLaunchScript } from './env.js';
 
 const SCROLLBACK_BYTES = 400_000;
 
@@ -14,26 +15,25 @@ export class TerminalManager {
   }
 
   shell() {
-    return process.env.SHELL || (os.platform() === 'win32' ? 'powershell.exe' : '/bin/zsh');
+    return defaultShell();
   }
 
-  ensure(id, { command, cwd, cols = 100, rows = 30 }) {
+  ensure(id, { command, cwd, cols = 100, rows = 30, name }) {
     const existing = this.terms.get(id);
     if (existing && !existing.exited) return existing;
-    return this.start(id, { command, cwd, cols, rows });
+    return this.start(id, { command, cwd, cols, rows, name });
   }
 
-  start(id, { command, cwd, cols = 100, rows = 30 }) {
+  start(id, { command, cwd, cols = 100, rows = 30, name }) {
     this.kill(id);
     const shell = this.shell();
     const dir = cwd && fs.existsSync(cwd) ? cwd : os.homedir();
     // Run the agent CLI inside an interactive login shell so PATH, nvm, aliases etc. match
     // the user's normal terminal. When the CLI exits you are left at a shell prompt.
     const args = command
-      ? ['-l', '-i', '-c', `${command}; exec ${shell} -l -i`]
+      ? ['-l', '-i', '-c', `${agentLaunchScript(command, name || id)}; exec ${shell} -l -i`]
       : ['-l', '-i'];
-    const env = { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor' };
-    delete env.npm_config_prefix; // keeps nvm quiet when started via `npm start`
+    const env = cleanEnv();
     const proc = pty.spawn(shell, args, { name: 'xterm-256color', cols, rows, cwd: dir, env });
     const term = { id, proc, buffer: '', total: 0, mark: null, clients: new Set(), cols, rows, cwd: dir, command, exited: false, lastOutput: Date.now() };
     proc.onData((data) => {

@@ -727,6 +727,31 @@ function settingsDialog() {
   }));
   const json = h('textarea', { rows: 18 });
   const jsonWrap = h('div', { class: 'hidden' }, field('Raw config', json, S.configPath));
+  const doctorOut = h('div', { class: 'doctor' });
+  const runDoctor = async () => {
+    doctorOut.innerHTML = '';
+    doctorOut.append(h('div', { class: 'empty', style: { padding: 0 } }, 'Asking your login shell…'));
+    try {
+      const d = await api('GET', '/api/doctor');
+      doctorOut.innerHTML = '';
+      for (const a of d.agents) {
+        const row = agentRows.find((r) => r.a.id === a.id);
+        const status = a.found
+          ? h('span', { class: 'st-A' }, a.via === 'search' ? `✓ not on PATH, will use ${a.program}` : `✓ ${a.program}`)
+          : h('span', { class: 'st-D' }, `✕ "${a.command.split(/\s+/)[0]}" not found`);
+        doctorOut.append(h('div', { class: 'doctor-row' }, h('b', {}, a.name), status,
+          ...a.alternatives.filter((p) => p !== a.program).map((p) => h('button', { class: 'ghost small', title: 'Use this binary', onclick: () => { row.command.value = p + (a.command.match(/\s.*$/s)?.[0] || ''); } }, `use ${p}`))));
+      }
+      if (d.inheritedVars.length) {
+        doctorOut.append(h('div', { class: 'empty', style: { padding: '4px 0 0' } },
+          `The workbench was started with ${d.inheritedSummary} set (probably from inside another agent or IDE terminal). Agent panes get a clean login environment, so these are not passed on.`));
+      }
+    } catch (e) { doctorOut.innerHTML = ''; doctorOut.append(h('div', { class: 'st-D' }, e.message)); }
+  };
+  const doctorBox = h('div', { class: 'field' },
+    h('span', {}, 'Agent CLIs ', h('button', { class: 'ghost small', onclick: runDoctor }, 'check again')),
+    doctorOut);
+  setTimeout(runDoctor, 0);
   const reset = (which, area) => h('button', { class: 'ghost small', onclick: () => { area.value = S.defaultPrompts[which]; } }, 'reset to default');
 
   modal({
@@ -736,6 +761,7 @@ function settingsDialog() {
       h('div', { class: 'field' }, h('span', {}, 'Agents'),
         h('div', { class: 'grid3' }, h('span', { class: 'hdr' }, 'Name'), h('span', { class: 'hdr' }, 'Command'), h('span', { class: 'hdr' }, 'Path prefix'), h('span', { class: 'hdr' }, 'Working dir'),
           agentRows.flatMap((r) => [r.name, r.command, r.prefix, r.cwd]))),
+      doctorBox,
       h('div', { class: 'field' },
         h('span', {}, 'Review request prompt ', reset('review', review)),
         h('span', { class: 'help' }, 'Variables: {{dev}} {{round}} {{changed_files}} {{diff}} {{diff_file}} {{review_file}} {{custom}}'),
