@@ -493,7 +493,7 @@ wss.on('connection', (ws) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`\n  Agent Workbench running at http://localhost:${PORT}\n  Config: ${CONFIG_PATH}\n`);
+  console.log(`\n  Crossreview running at http://localhost:${PORT}\n  Config: ${CONFIG_PATH}\n`);
   const leaked = inheritedAgentVars();
   if (leaked.length) {
     console.log(`  Note: started with ${summarizeVars(leaked)} set. Agent terminals get a clean login environment, so these are not passed on.\n`);

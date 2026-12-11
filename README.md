@@ -1,4 +1,4 @@
-# Agent Workbench
+# Crossreview
 
 A local workspace for running **Claude Code**, **Codex** and **Antigravity** side by side and moving work through an
 **implement → review → fix → (repeat) → push → deploy** loop without copy-pasting between chat windows.
@@ -46,8 +46,8 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
 ## Install and run
 
 ```bash
-git clone <this repo> agent-workbench
-cd agent-workbench
+git clone https://github.com/SaschaKa-300/crossreview.git
+cd crossreview
 npm install
 npm start -- --open
 ```
@@ -55,7 +55,7 @@ npm start -- --open
 It opens <http://localhost:4777>. In Chrome or Edge, **Install app** in the address bar gives you its own window in the
 Dock or taskbar.
 
-On first start it creates `~/.agent-workbench/config.json`. Set **Workspace root** in ⚙ Settings to the folder that
+On first start it creates `~/.crossreview/config.json`. Set **Workspace root** in ⚙ Settings to the folder that
 holds your repos (default `~/Projects`). Git repos directly inside it show up on their own. Add others with **+ repo**,
 which opens the Finder / Explorer folder picker.
 
@@ -100,7 +100,7 @@ before it goes out.
 
 ## Configuration
 
-Everything is editable in ⚙ Settings (or `~/.agent-workbench/config.json`):
+Everything is editable in ⚙ Settings (or `~/.crossreview/config.json`):
 
 ```jsonc
 {
@@ -131,7 +131,7 @@ Everything is editable in ⚙ Settings (or `~/.agent-workbench/config.json`):
 
 - Review files: `<repo>/.workbench/<thread-id>/round-N-review-<agent>.md`, plus a `round-N.diff` snapshot.
   `.workbench/` is added to the repo's `.git/info/exclude`, so it never shows up in your diffs.
-- Threads: `~/.agent-workbench/threads.json`. Terminal transcripts: `~/.agent-workbench/transcripts/`.
+- Threads: `~/.crossreview/threads.json`. Terminal transcripts: `~/.crossreview/transcripts/`.
 - Claude Code panes are started with `--settings` pointing to a small status line script that records the plan-limit
   numbers and then runs your own status line, so your Claude footer looks the same. Turn it off with
   `"trackUsage": false` in the config. If an agent's

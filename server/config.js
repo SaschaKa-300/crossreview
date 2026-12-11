@@ -2,7 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const CONFIG_DIR = process.env.AW_HOME || path.join(os.homedir(), '.agent-workbench');
+// ~/.crossreview; installs from before the rename keep using ~/.agent-workbench.
+const NEW_DIR = path.join(os.homedir(), '.crossreview');
+const OLD_DIR = path.join(os.homedir(), '.agent-workbench');
+export const CONFIG_DIR = process.env.AW_HOME || (!fs.existsSync(NEW_DIR) && fs.existsSync(OLD_DIR) ? OLD_DIR : NEW_DIR);
 export const CONFIG_PATH = process.env.AW_CONFIG || path.join(CONFIG_DIR, 'config.json');
 
 export const DEFAULT_PROMPTS = {

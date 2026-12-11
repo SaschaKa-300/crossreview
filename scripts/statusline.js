@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Status line for Claude Code panes inside Agent Workbench.
+// Status line for Claude Code panes inside Crossreview.
 // Saves the session JSON (which carries rate_limits) for the workbench, then hands the same
 // input to the user's own status line command so their footer looks exactly as usual.
 import fs from 'node:fs';

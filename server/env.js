@@ -20,7 +20,7 @@ export function cleanEnv(extra = {}) {
     // (PATH comes from the registry) and only drop variables of a parent agent session.
     const env = {};
     for (const [k, v] of Object.entries(process.env)) if (!AGENT_VARS.test(k)) env[k] = v;
-    return { ...env, TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'AgentWorkbench', ...extra };
+    return { ...env, TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'Crossreview', ...extra };
   }
   const env = {};
   for (const [k, v] of Object.entries(process.env)) if (KEEP.test(k)) env[k] = v;
@@ -32,7 +32,7 @@ export function cleanEnv(extra = {}) {
   env.PATH = '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
   env.TERM = 'xterm-256color';
   env.COLORTERM = 'truecolor';
-  env.TERM_PROGRAM = 'AgentWorkbench';
+  env.TERM_PROGRAM = 'Crossreview';
   return { ...env, ...extra };
 }
 

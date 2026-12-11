@@ -1,6 +1,6 @@
 {
-  "name": "Agent Workbench",
-  "short_name": "Workbench",
+  "name": "Crossreview",
+  "short_name": "Crossreview",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#111418",
