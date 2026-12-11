@@ -824,13 +824,50 @@ function settingsDialog() {
   const autoSubmit = h('input', { type: 'checkbox', checked: c.autoSubmit });
   const inlineMax = h('input', { type: 'number', value: c.inlineDiffMaxLines, style: { width: '90px' } });
   const fontSize = h('input', { type: 'number', step: '0.5', value: localStorage.getItem('aw.fontSize') || 12.5, style: { width: '70px' } });
-  const agentRows = c.agents.map((a) => ({
+  // ---- Agents: any number of CLIs, each can be switched off, reordered or removed.
+  const makeRow = (a) => ({
     a,
-    name: h('input', { value: a.name }),
-    command: h('input', { value: a.command, placeholder: 'claude' }),
+    enabled: h('input', { type: 'checkbox', checked: a.enabled !== false, title: 'Show this agent' }),
+    color: h('input', { type: 'color', value: a.color || '#6aa5ff', title: 'Pane color' }),
+    name: h('input', { value: a.name, placeholder: 'Name' }),
+    command: h('input', { value: a.command, placeholder: 'command, e.g. claude --model opus' }),
     prefix: h('input', { value: a.pathPrefix || '', placeholder: 'none' }),
-    cwd: h('input', { value: a.cwd || '', placeholder: `(workspace root)` }),
-  }));
+    cont: h('input', { value: a.continueArgs || '', placeholder: a.id === 'claude' || a.id === 'codex' ? 'automatic' : 'e.g. --continue' }),
+    cwd: h('input', { value: a.cwd || '', placeholder: '(repo / workspace root)' }),
+  });
+  let agentRows = c.agents.map(makeRow);
+  const agentList = h('div', { class: 'agent-list' });
+  const drawAgents = () => {
+    agentList.replaceChildren(
+      h('div', { class: 'agent-row hdr' }, h('span'), h('span'), h('span', {}, 'Name'), h('span', {}, 'Command'), h('span', { title: 'Put in front of inserted paths, e.g. @ for @-mentions' }, 'Path prefix'), h('span', { title: 'Flags that reopen the last conversation when a thread is reopened' }, 'Resume flags'), h('span', {}, 'Working dir'), h('span')),
+      ...agentRows.map((r, i) => h('div', { class: `agent-row ${r.enabled.checked ? '' : 'off'}` },
+        r.enabled, r.color, r.name, r.command, r.prefix, r.cont, r.cwd,
+        h('span', { class: 'row-acts' },
+          h('button', { class: 'ghost small', title: 'Move left', disabled: i === 0, onclick: () => { [agentRows[i - 1], agentRows[i]] = [agentRows[i], agentRows[i - 1]]; drawAgents(); } }, '↑'),
+          h('button', { class: 'ghost small', title: 'Remove', onclick: () => { agentRows.splice(i, 1); drawAgents(); } }, '✕')))),
+    );
+    for (const r of agentRows) r.enabled.onchange = drawAgents;
+  };
+  const addAgent = (preset) => {
+    let id = preset.id || 'agent';
+    const taken = new Set(agentRows.map((r) => r.a.id));
+    for (let n = 2; taken.has(id); n++) id = `${preset.id || 'agent'}-${n}`;
+    const { install, ...rest } = preset;
+    agentRows.push(makeRow({ ...rest, id, enabled: true }));
+    drawAgents();
+    agentRows[agentRows.length - 1].name.focus();
+    if (install) toast(`If ${preset.name} isn't installed yet: ${install}`);
+  };
+  const presetPick = h('select', { onchange: (e) => {
+    const v = e.target.value;
+    e.target.value = '';
+    if (v === '__custom') addAgent({ id: 'custom', name: 'My CLI', command: '', pathPrefix: '', color: '#6aa5ff' });
+    else if (v) addAgent(S.presets.find((p) => p.id === v));
+  } },
+  h('option', { value: '' }, '+ Add agent…'),
+  ...(S.presets || []).map((p) => h('option', { value: p.id }, `${p.name} (${p.command})`)),
+  h('option', { value: '__custom' }, 'Any other CLI…'));
+  drawAgents();
   const json = h('textarea', { rows: 18 });
   const jsonWrap = h('div', { class: 'hidden' }, field('Raw config', json, S.configPath));
   const doctorOut = h('div', { class: 'doctor' });
@@ -842,6 +879,7 @@ function settingsDialog() {
       doctorOut.innerHTML = '';
       for (const a of d.agents) {
         const row = agentRows.find((r) => r.a.id === a.id);
+        if (!row) continue;
         const status = a.found
           ? h('span', { class: 'st-A' }, a.via === 'search' ? `✓ not on PATH, will use ${a.program}` : `✓ ${a.program}`)
           : h('span', { class: 'st-D' }, `✕ "${a.command.split(/\s+/)[0]}" not found`);
@@ -866,9 +904,7 @@ function settingsDialog() {
       field('Workspace root', h('div', { style: { display: 'flex', gap: '6px' } }, Object.assign(root, { style: 'flex:1' }),
         h('button', { onclick: async () => { try { const [p] = await pickFolders({ prompt: 'Folder that holds your repos', start: root.value }); if (p) root.value = p; } catch (e) { toast(e.message, 'err'); } } }, 'Browse…')),
         'the folder that holds your repos; git repos directly inside it appear automatically'),
-      h('div', { class: 'field' }, h('span', {}, 'Agents'),
-        h('div', { class: 'grid3' }, h('span', { class: 'hdr' }, 'Name'), h('span', { class: 'hdr' }, 'Command'), h('span', { class: 'hdr' }, 'Path prefix'), h('span', { class: 'hdr' }, 'Working dir'),
-          agentRows.flatMap((r) => [r.name, r.command, r.prefix, r.cwd]))),
+      h('div', { class: 'field' }, h('span', {}, 'Agents', h('span', { class: 'help' }, ' · one pane per enabled agent, in this order')), agentList, h('div', {}, presetPick)),
       doctorBox,
       h('div', { class: 'field' },
         h('span', {}, 'Review request prompt ', reset('review', review)),
@@ -905,8 +941,9 @@ function settingsDialog() {
       inlineDiffMaxLines: Number(inlineMax.value) || 300,
       prompts: { ...c.prompts, review: review.value, feedback: feedback.value },
       agents: agentRows.map((r) => {
-        const out = { ...r.a, name: r.name.value, command: r.command.value, pathPrefix: r.prefix.value };
+        const out = { ...r.a, name: r.name.value.trim() || r.a.id, command: r.command.value.trim(), pathPrefix: r.prefix.value, color: r.color.value, enabled: r.enabled.checked };
         if (r.cwd.value.trim()) out.cwd = r.cwd.value.trim(); else delete out.cwd;
+        if (r.cont.value.trim()) out.continueArgs = r.cont.value.trim(); else delete out.continueArgs;
         return out;
       }),
     };
@@ -924,11 +961,12 @@ async function reloadState({ rebuild = false } = {}) {
   S.configPath = st.configPath;
   S.defaultPrompts = st.defaultPrompts;
   S.agents = st.agents;
+  S.presets = st.presets;
   S.repos = st.repos;
   S.running = st.running || {};
   if (st.thread) S.loop = st.thread;
   if (S.repo !== '*' && !S.repos.some((r) => r.path === S.repo)) { await selectRepo('*'); return; }
-  if (agentsChanged || rebuild) buildPanes();
+  if (agentsChanged || rebuild) { buildPanes(); if (agentsChanged) refreshUsage(); }
   else for (const a of S.agents) { const p = S.panes[a.id]; if (p) $('.pname', p.el).textContent = a.name; }
   applyRepoTheme();
   await refreshChanges();

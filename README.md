@@ -11,7 +11,10 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   terminals, its own dev and reviewers, and its own round counter.
 - **Searchable thread history.** The Threads tab searches thread names, your custom prompt lines, review files and
   everything the agents printed. Closed threads stay there and reopen with their old output.
-- **Three real terminals.** Each agent runs its actual CLI (`claude`, `codex`, `agy`) in a PTY inside your login shell, so
+- **Any agent CLI.** Claude Code, Codex and Antigravity are on by default. GitHub Copilot, Gemini CLI, Cursor Agent,
+  OpenCode and Aider are one click away in Settings, and any other command works too. Switch agents on and off,
+  reorder them, give each a color. There is one pane per enabled agent.
+- **Real terminals.** Each agent runs its actual CLI (`claude`, `codex`, `agy`, `copilot`, …) in a PTY inside your login shell, so
   auth, slash commands, permissions and keybindings behave exactly as in your normal terminal. Terminals keep running
   when you reload the tab or switch threads.
 - **Agents remember their conversation.** Reopening a closed thread, or restarting the workbench, resumes each pane's
@@ -111,9 +114,10 @@ Everything is editable in ⚙ Settings (or `~/.crossreview/config.json`):
     { "name": "web", "path": "~/Projects/web", "push": "git push", "deploy": "vercel --prod" }
   ],
   "agents": [
-    { "id": "claude", "name": "Claude Code", "command": "claude", "pathPrefix": "@" },
-    { "id": "codex",  "name": "Codex",       "command": "codex",  "pathPrefix": "" },
-    { "id": "agy",    "name": "Antigravity", "command": "agy",    "pathPrefix": "@" }
+    { "id": "claude",  "name": "Claude Code",    "command": "claude",  "pathPrefix": "@" },
+    { "id": "codex",   "name": "Codex",          "command": "codex",   "pathPrefix": "" },
+    { "id": "agy",     "name": "Antigravity",    "command": "agy",     "pathPrefix": "@", "continueArgs": "--continue" },
+    { "id": "copilot", "name": "GitHub Copilot", "command": "copilot", "pathPrefix": "@", "continueArgs": "--continue", "enabled": false }
   ],
   "prompts": { "review": "…", "feedback": "…" },
   "inlineDiffMaxLines": 300,
@@ -122,6 +126,9 @@ Everything is editable in ⚙ Settings (or `~/.crossreview/config.json`):
 ```
 
 - `command` can carry flags, e.g. `claude --model opus` or `codex --full-auto`. An agent can have its own `cwd`.
+- `continueArgs` are the flags that reopen the CLI's latest conversation. They are used when you reopen the thread that
+  last talked to that agent. Claude Code and Codex don't need them, because they resume by exact session id.
+- `enabled: false` hides an agent and stops its terminals without losing its settings.
 - Prompt variables. Review: `{{dev}} {{round}} {{changed_files}} {{diff}} {{diff_file}} {{review_file}} {{custom}}`.
   Feedback: `{{round}} {{reviewers}} {{reviews}} {{custom}}`.
 - Push/deploy commands run in the repo folder through your login shell, so anything that works in your terminal works

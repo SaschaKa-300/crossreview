@@ -6,14 +6,14 @@ import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
-import { loadConfig, saveConfig, resolveRepos, expandHome, CONFIG_PATH, CONFIG_DIR, DEFAULT_PROMPTS } from './config.js';
+import { loadConfig, saveConfig, resolveRepos, expandHome, CONFIG_PATH, CONFIG_DIR, DEFAULT_PROMPTS, AGENT_PRESETS, activeAgents } from './config.js';
 import { TerminalManager } from './pty.js';
 import { repoStatus, fileDiff, isInside } from './git.js';
 import { JobRunner } from './jobs.js';
 import { COMMIT_COMMAND, resolveCommand, clearResolveCache, candidatesFor, inheritedAgentVars, summarizeVars } from './env.js';
 import { usageFor, kindOf, claudeLaunchExtras } from './usage.js';
 import { pickFolders } from './picker.js';
-import { resumeCommand, paneSessionFile, scanCodexSessions, noteAgyUse, lastAgyThread } from './sessions.js';
+import { resumeCommand, paneSessionFile, scanCodexSessions, noteAgentUse, lastThreadFor } from './sessions.js';
 import { loadThreads, saveThreads, newThread, buildReviewPrompts, buildFeedbackPrompt, reviewStatus } from './loop.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -49,6 +49,10 @@ function ctxFor(threadId) {
   if (!thread) throw new Error('Unknown thread');
   const sp = space(thread.repo);
   thread.root = sp.root;
+  // Agents can be turned off in Settings; keep the thread's roles pointing at enabled ones.
+  const ids = activeAgents(cfg).map((a) => a.id);
+  if (ids.length && !ids.includes(thread.dev)) thread.dev = ids[0];
+  thread.reviewers = (thread.reviewers || []).filter((r) => ids.includes(r) && r !== thread.dev);
   return { ...sp, key: thread.id, repoKey: sp.key, thread };
 }
 const wsOf = (req) => ctxFor(String(req.query.t || req.body?.t || ''));
@@ -67,7 +71,7 @@ function launchSpec(agent, ws, shellOnly = false) {
   const spec = { command: shellOnly ? '' : agent?.command, name: agent?.name, cwd: agentCwd(agent, ws), transcript: transcriptPath(ws.key, agent?.id), env: {} };
   if (shellOnly || !agent) return spec;
   // Pick up the conversation this pane had before (after a restart or reopening a closed thread).
-  if (cfg.resumeSessions !== false) spec.command = resumeCommand(agent, tid, { threadId: ws.key, lastAgyThread: lastAgyThread() }).command;
+  if (cfg.resumeSessions !== false) spec.command = resumeCommand(agent, tid, { threadId: ws.key, lastThread: lastThreadFor(agent.id) }).command;
   if (kindOf(agent.command) === 'claude') {
     spec.env.AW_PANE_SESSION_FILE = paneSessionFile(tid);
     if (cfg.trackUsage !== false) {
@@ -89,7 +93,8 @@ setInterval(() => {
 
 function noteInput(id) {
   const { key, agentId } = parseTermId(id);
-  if (kindOf(agentById(agentId)?.command) === 'agy') noteAgyUse(id, key);
+  const kind = kindOf(agentById(agentId)?.command);
+  if (kind !== 'claude' && kind !== 'codex') noteAgentUse(id, key, agentId);
 }
 function ensureAgent(ws, agentId, size = {}) {
   return terms.ensure(termId(ws, agentId), { ...launchSpec(agentById(agentId), ws), ...size });
@@ -136,7 +141,8 @@ app.get('/api/state', wrap((req, res) => {
     defaultPrompts: DEFAULT_PROMPTS,
     workspaceRoot: workspaceRoot(),
     repos: repos().map((r) => ({ ...r, detectedLogo: !r.logo && r.exists && !!detectLogo(r.path) })),
-    agents: cfg.agents.map((a) => ({ ...a, cwd: agentCwd(a, ws) })),
+    agents: activeAgents(cfg).map((a) => ({ ...a, cwd: agentCwd(a, ws) })),
+    presets: AGENT_PRESETS,
     terminals: terms.status(),
     jobs: jobs.list(),
   });
@@ -145,8 +151,18 @@ app.get('/api/state', wrap((req, res) => {
 app.put('/api/config', wrap((req, res) => {
   const next = req.body;
   if (!next || !Array.isArray(next.agents) || !next.prompts) throw new Error('Config needs agents and prompts');
+  const seen = new Set();
+  for (const a of next.agents) {
+    if (!a.id || !/^[\w-]+$/.test(a.id)) throw new Error(`Agent "${a.name}" needs an id made of letters, digits, - or _`);
+    if (seen.has(a.id)) throw new Error(`Two agents share the id "${a.id}"`);
+    if (!String(a.command || '').trim()) throw new Error(`Agent "${a.name}" needs a command`);
+    seen.add(a.id);
+  }
   cfg = { ...cfg, ...next };
   saveConfig(cfg);
+  // Stop the terminals of agents that were switched off or removed.
+  const active = new Set(activeAgents(cfg).map((a) => a.id));
+  for (const t of terms.status()) if (!active.has(parseTermId(t.id).agentId)) terms.kill(t.id);
   broadcast({ type: 'config-changed' });
   res.json({ ok: true });
 }));
@@ -449,7 +465,7 @@ app.get('/api/doctor', wrap(async (req, res) => {
 
 app.get('/api/running', (req, res) => res.json(runningByThread()));
 
-app.get('/api/usage', (req, res) => res.json(usageFor(cfg.agents)));
+app.get('/api/usage', (req, res) => res.json(usageFor(activeAgents(cfg))));
 
 app.get('/api/jobs', (req, res) => res.json(jobs.list()));
 

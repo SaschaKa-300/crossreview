@@ -102,7 +102,10 @@ test('resume commands per agent', async () => {
   writePaneSession('t1|codex', { codex: 'abc-123', codexFile: rollout });
   assert.equal(resumeCommand({ command: 'codex --full-auto' }, 't1|codex').command, 'codex resume abc-123 --full-auto');
 
-  writePaneSession('t1|agy', { agyUsed: true });
-  assert.equal(resumeCommand({ command: 'agy' }, 't1|agy', { threadId: 't1', lastAgyThread: 't1' }).command, 'agy --continue');
-  assert.equal(resumeCommand({ command: 'agy' }, 't1|agy', { threadId: 't1', lastAgyThread: 't2' }).command, 'agy');
+  writePaneSession('t1|agy', { used: true });
+  assert.equal(resumeCommand({ command: 'agy' }, 't1|agy', { threadId: 't1', lastThread: 't1' }).command, 'agy --continue');
+  assert.equal(resumeCommand({ command: 'agy' }, 't1|agy', { threadId: 't1', lastThread: 't2' }).command, 'agy');
+  writePaneSession('t1|copilot', { used: true });
+  assert.equal(resumeCommand({ command: 'copilot', continueArgs: '--continue' }, 't1|copilot', { threadId: 't1', lastThread: 't1' }).command, 'copilot --continue');
+  assert.equal(resumeCommand({ command: 'aider' }, 't1|aider', { threadId: 't1', lastThread: 't1' }).command, 'aider');
 });

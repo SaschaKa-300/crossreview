@@ -30,6 +30,24 @@ export const DEFAULT_PROMPTS = {
   ].join('\n'),
 };
 
+/**
+ * Ready-made agent definitions offered in Settings → Add agent.
+ * continueArgs: flags that reopen the CLI's most recent conversation; used when a thread that last
+ * used this agent is reopened. Claude Code and Codex resume by exact session id instead.
+ */
+export const AGENT_PRESETS = [
+  { id: 'claude', name: 'Claude Code', command: 'claude', pathPrefix: '@', color: '#d97757', install: 'npm i -g @anthropic-ai/claude-code' },
+  { id: 'codex', name: 'Codex', command: 'codex', pathPrefix: '', color: '#10a37f', install: 'npm i -g @openai/codex' },
+  { id: 'agy', name: 'Antigravity', command: 'agy', pathPrefix: '@', color: '#4f8cf7', continueArgs: '--continue', install: 'curl -fsSL https://antigravity.google/cli/install.sh | bash' },
+  { id: 'copilot', name: 'GitHub Copilot', command: 'copilot', pathPrefix: '@', color: '#8957e5', continueArgs: '--continue', install: 'npm i -g @github/copilot' },
+  { id: 'gemini', name: 'Gemini CLI', command: 'gemini', pathPrefix: '@', color: '#1a73e8', install: 'npm i -g @google/gemini-cli' },
+  { id: 'cursor', name: 'Cursor Agent', command: 'cursor-agent', pathPrefix: '@', color: '#9ca3af', install: 'curl https://cursor.com/install -fsS | bash' },
+  { id: 'opencode', name: 'OpenCode', command: 'opencode', pathPrefix: '@', color: '#f59e0b', continueArgs: '--continue', install: 'npm i -g opencode-ai' },
+  { id: 'aider', name: 'Aider', command: 'aider', pathPrefix: '', color: '#14b8a6', install: 'pipx install aider-chat' },
+];
+
+export const activeAgents = (cfg) => (cfg.agents || []).filter((a) => a.enabled !== false);
+
 export const DEFAULT_CONFIG = {
   port: 4777,
   // Default working directory for the agent terminals. Usually the folder that holds your repos.
@@ -38,10 +56,11 @@ export const DEFAULT_CONFIG = {
   repos: [
     // { "name": "api", "path": "~/Projects/api", "push": "git push", "deploy": "npm run deploy" }
   ],
+  // Any CLI works. `enabled: false` hides an agent without forgetting its settings.
   agents: [
-    { id: 'claude', name: 'Claude Code', command: 'claude', pathPrefix: '@', color: '#d97757' },
-    { id: 'codex', name: 'Codex', command: 'codex', pathPrefix: '', color: '#10a37f' },
-    { id: 'agy', name: 'Antigravity', command: 'agy', pathPrefix: '@', color: '#4f8cf7' },
+    { id: 'claude', name: 'Claude Code', command: 'claude', pathPrefix: '@', color: '#d97757', enabled: true },
+    { id: 'codex', name: 'Codex', command: 'codex', pathPrefix: '', color: '#10a37f', enabled: true },
+    { id: 'agy', name: 'Antigravity', command: 'agy', pathPrefix: '@', color: '#4f8cf7', continueArgs: '--continue', enabled: true },
   ],
   prompts: DEFAULT_PROMPTS,
   // Diffs up to this many lines are pasted into the review prompt; larger ones are referenced by file path.

@@ -59,7 +59,7 @@ function afterProgram(command, words) {
  * Turn an agent's configured command into the one to launch for this pane.
  * Returns { command, resumed, note }.
  */
-export function resumeCommand(agent, termId, { lastAgyThread, threadId } = {}) {
+export function resumeCommand(agent, termId, { lastThread: lastAgyThread, threadId } = {}) {
   const kind = kindOf(agent.command);
   const saved = readPaneSession(termId) || {};
   if (kind === 'claude') {
@@ -77,11 +77,11 @@ export function resumeCommand(agent, termId, { lastAgyThread, threadId } = {}) {
     }
     return { command: agent.command, resumed: false };
   }
-  if (kind === 'agy') {
-    if (saved.agyUsed && lastAgyThread && lastAgyThread === threadId) {
-      return { command: `${agent.command} --continue`, resumed: true };
-    }
-    return { command: agent.command, resumed: false, note: saved.agyUsed ? 'agy-not-latest' : '' };
+  // Any other CLI: if it has a "continue most recent conversation" flag, use it only when this
+  // thread was the last one that talked to that agent, so "most recent" is this thread's conversation.
+  const cont = agent.continueArgs ?? (kind === 'agy' ? '--continue' : '');
+  if (cont && saved.used && lastAgyThread && lastAgyThread === threadId) {
+    return { command: `${agent.command} ${cont}`, resumed: true };
   }
   return { command: agent.command, resumed: false };
 }
@@ -182,16 +182,16 @@ export async function scanCodexSessions(panes) {
   if (missing.length) matchByCwd(missing);
 }
 
-// ---- Antigravity: remember which thread used it last.
-const AGY_FILE = path.join(SESSIONS_DIR, '_agy-last.json');
-export function noteAgyUse(termId, threadId) {
+// ---- Agents without session ids: remember which thread used each one last.
+const lastUseFile = (agentId) => path.join(SESSIONS_DIR, `_last-${safe(agentId)}.json`);
+export function noteAgentUse(termId, threadId, agentId) {
   const saved = readPaneSession(termId);
-  if (!saved?.agyUsed) writePaneSession(termId, { agyUsed: true });
+  if (!saved?.used) writePaneSession(termId, { used: true });
   try {
     fs.mkdirSync(SESSIONS_DIR, { recursive: true });
-    fs.writeFileSync(AGY_FILE, JSON.stringify({ threadId, at: Date.now() }));
+    fs.writeFileSync(lastUseFile(agentId), JSON.stringify({ threadId, at: Date.now() }));
   } catch {}
 }
-export function lastAgyThread() {
-  try { return JSON.parse(fs.readFileSync(AGY_FILE, 'utf8')).threadId; } catch { return null; }
+export function lastThreadFor(agentId) {
+  try { return JSON.parse(fs.readFileSync(lastUseFile(agentId), 'utf8')).threadId; } catch { return null; }
 }
