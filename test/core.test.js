@@ -32,8 +32,8 @@ test('fill drops blank optional lines and squeezes gaps', () => {
 });
 
 test('displayPath is relative inside the agent cwd, absolute outside', () => {
-  assert.equal(displayPath('/w/app/x.js', '/w'), 'app/x.js');
-  assert.equal(displayPath('/other/x.js', '/w'), '/other/x.js');
+  assert.equal(displayPath(path.resolve('/w/app/x.js'), path.resolve('/w')), path.join('app', 'x.js'));
+  assert.equal(displayPath(path.resolve('/other/x.js'), path.resolve('/w')), path.resolve('/other/x.js'));
 });
 
 test('repoStatus reports modified, renamed (with spaces) and untracked files', async () => {
@@ -58,10 +58,10 @@ test('review and feedback prompts', async () => {
   const repos = [{ name: 'app', path: repo, exists: true }];
   const { prompts, fileCount } = await buildReviewPrompts(cfg, repos, loop, { reviewers: ['codex'], custom: 'Focus on X.', agentCwd: root });
   assert.equal(fileCount, 3);
-  assert.match(prompts.codex, /app\/a\.txt \(modified, \+1 -1\)/);
+  assert.match(prompts.codex, /app[\\/]a\.txt \(modified, \+1 -1\)/);
   assert.match(prompts.codex, /```diff/);
   assert.match(prompts.codex, /Focus on X\./);
-  assert.match(prompts.codex, /\.workbench\/.+\/round-1-review-codex\.md/);
+  assert.match(prompts.codex, /\.workbench[\\/].+[\\/]round-1-review-codex\.md/);
 
   fs.writeFileSync(reviewFile(cfg, loop, 'codex'), '1. a.txt is wrong\n');
   const fb = buildFeedbackPrompt(cfg, loop, { reviewers: ['codex', 'agy'], custom: '', overrides: { agy: 'agy says fine' } });

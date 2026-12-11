@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node server/index.js",
     "postinstall": "node scripts/fix-pty.js",
-    "test": "node --test --test-concurrency=1 \"test/*.test.js\""
+    "test": "node --test --test-concurrency=1 test/core.test.js test/smoke.test.js"
   },
   "engines": {
     "node": ">=20"
