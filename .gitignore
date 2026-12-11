@@ -1,0 +1,4 @@
+node_modules/
+.workbench/
+*.log
+.DS_Store

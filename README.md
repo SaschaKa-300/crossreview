@@ -1,0 +1,126 @@
+# Agent Workbench
+
+A local workspace for running **Claude Code**, **Codex** and **Antigravity** side by side and moving work through an
+**implement → review → fix → (repeat) → push → deploy** loop without copy-pasting between chat windows.
+
+![layout](docs/screenshot.png)
+
+- **Three real terminals.** Each agent runs its actual CLI (`claude`, `codex`, `agy`) in a PTY inside your login shell, so
+  auth, slash commands, permissions and keybindings behave exactly as in your normal terminal. Terminals keep running
+  when you reload or close the tab.
+- **Multi-repo file tree.** Click a file or folder to insert its path into the active agent (`@path` for Claude and
+  Antigravity, a plain path for Codex), or drag it onto any agent. ⌥-click or 👁 opens the file read-only.
+- **Changes per repo.** Lists every file that differs from what you last pushed (uncommitted edits *and* local commits),
+  with +/- counts. Click a file to open its diff only when you want it.
+- **Review loop.**
+  - Pick the **Dev** and one or two **Reviewers**.
+  - **Request review** pastes your saved review prompt into each reviewer, with the changed-file list and the diff
+    (inline if small, otherwise as a file path), plus an optional custom line. Reviewers are asked to write their
+    review to a file under `.workbench/`.
+  - **Send reviews to dev** collects those review files and pastes them into the dev's terminal with your saved
+    "address the review" prompt and optional custom line. If a reviewer didn't write its file, its terminal output
+    since the request is grabbed instead and shown so you can trim it before sending.
+  - A round counter in the top bar tracks round 1, 2, 3… Click it to adjust or see the history. **New task** resets it.
+- **Commit / Push / Deploy** buttons per repo, with configurable commands. Output streams into the Jobs drawer.
+  Deploy always asks for confirmation.
+
+## Requirements
+
+- macOS (Linux works too), Node.js 20 or newer
+- The agent CLIs you want, installed and logged in: `claude`, `codex`, `agy` (Antigravity CLI). Any command works, so
+  you can swap one for `gemini` or anything else in Settings.
+
+## Run it
+
+```bash
+cd agent-workbench
+npm install
+npm start            # or: npm start -- --open   (opens the browser)
+```
+
+Open <http://localhost:4777>. In Chrome or Edge you can use **Install app** in the address bar to get it as its own
+window in the Dock.
+
+On first start it creates `~/.agent-workbench/config.json`. Set **Workspace root** in ⚙ Settings to the folder that
+holds your repos (default `~/Projects`). Git repos directly inside it appear automatically, or add any folder with
+**+ repo**.
+
+## Everyday flow
+
+1. Type a task name in the top bar (optional) and tell the dev agent what to build. Click files in the tree to point it
+   at the right places.
+2. Watch the **Changes** tab fill up. Click a file if you want to see its diff.
+3. Choose reviewers and press **Request review** (`⌃⇧R`). Add a custom line first if you want one.
+4. When the reviewer chips turn green (✓), press **Send reviews to dev** (`⌃⇧F`). Click a green chip to read a review.
+5. Repeat 3–4 as needed. The badge shows the round.
+6. **Commit…**, **Push**, **Deploy** on the repo card.
+
+Pressing **Enter** in the custom-line box sends whichever step comes next. Tick **preview** to see and edit every prompt
+before it goes out.
+
+### Shortcuts
+
+| Keys | Action |
+| --- | --- |
+| `⌃⇧R` | Request review |
+| `⌃⇧F` | Send reviews to dev |
+| `⌥1` `⌥2` `⌥3` | Focus agent 1/2/3 |
+| `⌥0` | Toggle focus layout (active pane large, others narrow) |
+| `Esc` | Close viewer / dialog |
+| `⌘↵` | Confirm a dialog |
+
+## Configuration
+
+Everything is editable in ⚙ Settings (or `~/.agent-workbench/config.json`):
+
+```jsonc
+{
+  "workspaceRoot": "~/Projects",
+  "repos": [
+    // leave empty to auto-detect repos in workspaceRoot
+    { "name": "api", "path": "~/Projects/api", "push": "git push", "deploy": "fly deploy" },
+    { "name": "web", "path": "~/Projects/web", "push": "git push", "deploy": "vercel --prod" }
+  ],
+  "agents": [
+    { "id": "claude", "name": "Claude Code", "command": "claude", "pathPrefix": "@" },
+    { "id": "codex",  "name": "Codex",       "command": "codex",  "pathPrefix": "" },
+    { "id": "agy",    "name": "Antigravity", "command": "agy",    "pathPrefix": "@" }
+  ],
+  "prompts": { "review": "…", "feedback": "…" },
+  "inlineDiffMaxLines": 300,
+  "autoSubmit": true
+}
+```
+
+- `command` can carry flags, e.g. `claude --model opus` or `codex --full-auto`. An agent can have its own `cwd`.
+- Prompt variables. Review: `{{dev}} {{round}} {{changed_files}} {{diff}} {{diff_file}} {{review_file}} {{custom}}`.
+  Feedback: `{{round}} {{reviewers}} {{reviews}} {{custom}}`.
+- Push/deploy commands run in the repo folder through your login shell, so anything that works in your terminal works
+  here.
+
+## Where review files go
+
+`<workspaceRoot>/.workbench/<task-id>/round-N-review-<agent>.md`, plus a `round-N.diff` snapshot. If the workspace
+root is a git repo, `.workbench/` is added to `.git/info/exclude`, so it never shows up in your diffs. If an agent's
+sandbox won't let it write there, the grab-from-terminal fallback still works.
+
+## Security
+
+The server only listens on `127.0.0.1` and rejects requests whose `Host`/`Origin` isn't its own page, so other websites
+can't drive your terminals. Don't expose the port to a network.
+
+## Troubleshooting
+
+- **`posix_spawnp failed`**: run `npm rebuild node-pty` (the install script also fixes the helper's permissions).
+- **An agent shows "command not found"**: the pane runs your login shell. Check that `which claude` works in a new
+  terminal, or put the full path in Settings.
+- **The prompt pasted but didn't send**: some CLIs need a moment after a long paste. Press Enter in the pane, or untick
+  *Press Enter after pasting* in Settings and always send yourself.
+
+## Development
+
+```bash
+npm test
+```
+
+Plain Node + Express + `ws` + `node-pty` on the server and vanilla JS + xterm.js in the browser. No build step.

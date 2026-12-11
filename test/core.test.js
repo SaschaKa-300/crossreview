@@ -1,0 +1,73 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-home-'));
+process.env.AW_HOME = home;
+const { fill, displayPath, buildReviewPrompts, buildFeedbackPrompt, freshLoop, reviewFile } = await import('../server/loop.js');
+const { repoStatus, fileDiff } = await import('../server/git.js');
+const { DEFAULT_CONFIG } = await import('../server/config.js');
+
+function makeRepo() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-ws-'));
+  const repo = path.join(root, 'app');
+  fs.mkdirSync(repo);
+  const git = (...a) => execFileSync('git', a, { cwd: repo });
+  git('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'one\n');
+  fs.writeFileSync(path.join(repo, 'old name.txt'), 'x\n'.repeat(20));
+  git('add', '-A');
+  git('-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n');
+  fs.writeFileSync(path.join(repo, 'new.txt'), 'n1\nn2\n');
+  git('mv', 'old name.txt', 'new name.txt');
+  return { root, repo };
+}
+
+test('fill drops blank optional lines and squeezes gaps', () => {
+  assert.equal(fill('a {{x}}\n{{custom}}\n\n\n\nb', { x: 1, custom: '' }), 'a 1\n\nb');
+});
+
+test('displayPath is relative inside the agent cwd, absolute outside', () => {
+  assert.equal(displayPath('/w/app/x.js', '/w'), 'app/x.js');
+  assert.equal(displayPath('/other/x.js', '/w'), '/other/x.js');
+});
+
+test('repoStatus reports modified, renamed (with spaces) and untracked files', async () => {
+  const { repo } = makeRepo();
+  const st = await repoStatus(repo);
+  const by = Object.fromEntries(st.files.map((f) => [f.path, f]));
+  assert.equal(by['a.txt'].status, 'M');
+  assert.equal(by['a.txt'].add, 1);
+  assert.equal(by['new name.txt'].status, 'R');
+  assert.equal(by['new.txt'].status, '?');
+  assert.equal(by['new.txt'].add, 2);
+  assert.match(await fileDiff(repo, 'new.txt'), /\+n2/);
+  assert.match(await fileDiff(repo, 'a.txt'), /-one\n\+two/);
+});
+
+test('review and feedback prompts', async () => {
+  const { root, repo } = makeRepo();
+  const cfg = { ...DEFAULT_CONFIG, workspaceRoot: root };
+  const loop = freshLoop();
+  loop.dev = 'claude';
+  loop.reviewers = ['codex', 'agy'];
+  const repos = [{ name: 'app', path: repo, exists: true }];
+  const { prompts, fileCount } = await buildReviewPrompts(cfg, repos, loop, { reviewers: ['codex'], custom: 'Focus on X.', agentCwd: root });
+  assert.equal(fileCount, 3);
+  assert.match(prompts.codex, /app\/a\.txt \(modified, \+1 -1\)/);
+  assert.match(prompts.codex, /```diff/);
+  assert.match(prompts.codex, /Focus on X\./);
+  assert.match(prompts.codex, /\.workbench\/.+\/round-1-review-codex\.md/);
+
+  fs.writeFileSync(reviewFile(cfg, loop, 'codex'), '1. a.txt is wrong\n');
+  const fb = buildFeedbackPrompt(cfg, loop, { reviewers: ['codex', 'agy'], custom: '', overrides: { agy: 'agy says fine' } });
+  assert.deepEqual(fb.used, ['Codex', 'Antigravity']);
+  assert.match(fb.prompt, /### Review from Codex\n\n1\. a\.txt is wrong/);
+  assert.match(fb.prompt, /### Review from Antigravity\n\nagy says fine/);
+  // review folder is excluded from git when workspace root is itself a repo
+  assert.ok(!fs.existsSync(path.join(root, '.git')) || fs.readFileSync(path.join(root, '.git/info/exclude'), 'utf8').includes('.workbench/'));
+});

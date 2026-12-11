@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agent Workbench</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icon.svg" />
+  <meta name="theme-color" content="#111418" />
+  <link rel="stylesheet" href="/vendor/xterm/css/xterm.css" />
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <header id="topbar">
+    <div class="brand"><img src="/icon.svg" alt="" /> Workbench</div>
+    <input id="task-title" placeholder="What are you building? (task name, optional)" spellcheck="false" />
+    <div id="round-badge" title="Review round"></div>
+    <div class="spacer"></div>
+    <button id="btn-layout" class="ghost" title="Toggle layout: columns / focus active pane (Alt+0)">▥</button>
+    <button id="btn-settings" class="ghost" title="Settings and prompts">⚙ Settings</button>
+  </header>
+
+  <main id="main">
+    <aside id="sidebar">
+      <div class="tabs">
+        <button data-tab="files" class="active">Files</button>
+        <button data-tab="changes">Changes <span id="changes-count" class="count"></span></button>
+        <div class="spacer"></div>
+        <button id="btn-add-repo" class="ghost small" title="Add a repo folder">+ repo</button>
+      </div>
+      <div id="tab-files" class="tab-body">
+        <input id="tree-filter" placeholder="Filter open folders…" spellcheck="false" />
+        <div id="tree"></div>
+      </div>
+      <div id="tab-changes" class="tab-body hidden">
+        <div id="changes"></div>
+      </div>
+      <div class="sidebar-hint">Click a file to insert its path into the active agent. Drag onto any agent. <kbd>⌥</kbd>-click or 👁 to view.</div>
+    </aside>
+    <div id="resizer"></div>
+
+    <section id="workspace">
+      <div id="panes"></div>
+      <div id="loopbar">
+        <div class="loop-row">
+          <label>Dev</label>
+          <div id="dev-pick" class="chips"></div>
+          <span class="arrow">⇄</span>
+          <label>Reviewers</label>
+          <div id="rev-pick" class="chips"></div>
+          <div class="spacer"></div>
+          <div id="review-status" class="chips"></div>
+          <button id="btn-new-task" class="ghost small" title="Start a new task and reset the round counter">New task</button>
+        </div>
+        <div class="loop-row">
+          <input id="custom-line" placeholder="Optional custom line added to the next prompt (e.g. “focus on the auth flow”)" spellcheck="false" />
+          <label class="check" title="Show and edit the prompt before it is sent"><input type="checkbox" id="preview-toggle" /> preview</label>
+          <button id="btn-review" class="primary">Request review <kbd>⌃⇧R</kbd></button>
+          <button id="btn-feedback" class="primary alt">Send reviews to dev <kbd>⌃⇧F</kbd></button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer id="jobs" class="collapsed">
+    <div id="jobs-head"><span>Jobs</span><span id="jobs-summary"></span><div class="spacer"></div><button class="ghost small" id="btn-jobs-toggle">▴</button></div>
+    <div id="jobs-list"></div>
+  </footer>
+
+  <div id="viewer" class="hidden">
+    <div class="viewer-head">
+      <span id="viewer-title"></span>
+      <div class="spacer"></div>
+      <button class="ghost small" id="viewer-insert" title="Insert path into active agent">Insert path</button>
+      <button class="ghost small" id="viewer-close" title="Close (Esc)">✕</button>
+    </div>
+    <div id="viewer-body"></div>
+  </div>
+
+  <div id="modal" class="hidden"><div class="modal-card"></div></div>
+  <div id="toasts"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
