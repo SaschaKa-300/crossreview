@@ -39,25 +39,37 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
 
 ## Requirements
 
-- macOS (Linux works too), Node.js 20 or newer
-- The agent CLIs you want, installed and logged in: `claude`, `codex`, `agy` (Antigravity CLI). Any command works, so
-  you can swap one for `gemini` or anything else in Settings.
+- macOS, Windows 10/11 or Linux, with Node.js 20 or newer and git
+- The agent CLIs you want, installed and logged in: `claude` (Claude Code), `codex` (Codex CLI) and `agy`
+  (Antigravity CLI). Any command works, so you can swap one for `gemini` or anything else in Settings.
 
-## Run it
+## Install and run
 
 ```bash
+git clone <this repo> agent-workbench
 cd agent-workbench
 npm install
-npm start            # or: npm start -- --open   (opens the browser)
+npm start -- --open
 ```
 
-Open <http://localhost:4777>. Add repos with **+ repo** (opens the Finder / Explorer folder picker; pick several at
-once). In Chrome or Edge you can use **Install app** in the address bar to get it as its own
-window in the Dock.
+It opens <http://localhost:4777>. In Chrome or Edge, **Install app** in the address bar gives you its own window in the
+Dock or taskbar.
 
 On first start it creates `~/.agent-workbench/config.json`. Set **Workspace root** in ⚙ Settings to the folder that
-holds your repos (default `~/Projects`). Git repos directly inside it appear automatically, or add any folder with
-**+ repo**.
+holds your repos (default `~/Projects`). Git repos directly inside it show up on their own. Add others with **+ repo**,
+which opens the Finder / Explorer folder picker.
+
+### macOS
+
+Start it from Terminal.app (or iTerm) rather than from inside another agent, so the agent panes can reach your login
+keychain. Panes run your login shell (`zsh -l -i`), so everything in `.zprofile` and `.zshrc` applies.
+
+### Windows
+
+Panes run PowerShell 7 (`pwsh`) when it is installed, otherwise Windows PowerShell, with your normal profile. Install the
+CLIs the usual way (for example `npm i -g @anthropic-ai/claude-code @openai/codex`). If a CLI is not on PATH, the
+workbench also looks in `%APPDATA%\npm`, `%USERPROFILE%\.local\bin`, Scoop and WinGet folders. Push and deploy
+commands run in PowerShell.
 
 ## Everyday flow
 
@@ -149,7 +161,13 @@ Open ⚙ Settings: the **Agent CLIs** section shows where each CLI was found, as
 ## Development
 
 ```bash
-npm test
+npm test     # unit tests plus a terminal and server smoke test
 ```
+
+CI runs the tests on macOS, Windows and Linux.
+
+## License
+
+MIT
 
 Plain Node + Express + `ws` + `node-pty` on the server and vanilla JS + xterm.js in the browser. No build step.

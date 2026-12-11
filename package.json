@@ -1,16 +1,19 @@
 {
   "name": "agent-workbench",
   "version": "0.1.0",
-  "description": "Local workspace for running Claude Code, Codex and Antigravity side by side with a built-in implement → review → fix loop.",
-  "private": true,
+  "description": "One window for Claude Code, Codex and Antigravity: real terminals side by side, per-repo threads, and a built-in implement → review → fix → deploy loop.",
   "type": "module",
-  "bin": { "agent-workbench": "server/index.js" },
+  "bin": {
+    "agent-workbench": "server/index.js"
+  },
   "scripts": {
     "start": "node server/index.js",
     "postinstall": "node scripts/fix-pty.js",
-    "test": "node --test test/*.test.js"
+    "test": "node --test --test-concurrency=1 \"test/*.test.js\""
   },
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-web-links": "^0.12.0",
@@ -18,5 +21,32 @@
     "express": "^5.1.0",
     "node-pty": "^1.1.0",
     "ws": "^8.18.0"
-  }
+  },
+  "license": "MIT",
+  "keywords": [
+    "claude-code",
+    "codex",
+    "antigravity",
+    "ai",
+    "coding-agents",
+    "code-review",
+    "terminal",
+    "xterm",
+    "workbench"
+  ],
+  "files": [
+    "server/",
+    "public/",
+    "scripts/",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md",
+    "docs/"
+  ],
+  "os": [
+    "darwin",
+    "win32",
+    "linux"
+  ],
+  "private": true
 }

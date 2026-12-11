@@ -35,13 +35,19 @@ function toast(msg, kind = '') {
   $('#toasts').append(t);
   setTimeout(() => t.remove(), kind === 'err' ? 7000 : 3500);
 }
+// Paths come from the server in the OS's own form (backslashes on Windows).
+const SEP = () => S.sep || '/';
+const joinPath = (dir, rel) => dir.replace(/[\\/]+$/, '') + SEP() + rel.replace(/\//g, SEP());
 const relTo = (base, p) => {
   if (!base) return p;
-  const b = base.endsWith('/') ? base : base + '/';
+  const b = /[\\/]$/.test(base) ? base : base + SEP();
   if (p === base) return '.';
-  return p.startsWith(b) ? p.slice(b.length) : p;
+  const win = SEP() === '\\';
+  const starts = win ? p.toLowerCase().startsWith(b.toLowerCase()) : p.startsWith(b);
+  return starts ? p.slice(b.length) : p;
 };
-const basename = (p) => p.split('/').filter(Boolean).pop() || p;
+const basename = (p) => p.split(/[\\/]/).filter(Boolean).pop() || p;
+const tilde = (p) => (S.home && p.startsWith(S.home) ? '~' + p.slice(S.home.length) : p);
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
 // ---------------------------------------------------------------- state
@@ -150,7 +156,7 @@ function buildPanes() {
         h('span', { class: 'pname' }, agent.name),
         h('span', { class: 'role' }),
         h('span', { class: 'busy', title: 'Producing output' }),
-        h('span', { class: 'cwd', title: agent.cwd }, agent.cwd.replace(/^\/Users\/[^/]+/, '~')),
+        h('span', { class: 'cwd', title: agent.cwd }, tilde(agent.cwd)),
         h('div', { class: 'spacer' }),
         h('button', { class: 'ghost small', title: 'Focus this pane (Alt+number)', onclick: () => { setActive(agent.id); toggleFocusLayout(true); } }, '⤢'),
         h('button', { class: 'ghost small', title: `Restart ${agent.command}`, onclick: () => restartPane(agent.id) }, '↻'),
@@ -365,7 +371,7 @@ async function refreshChanges() {
   let total = 0;
   for (const r of S.changes) {
     for (const f of r.files || []) {
-      S.changeIndex.set(`${r.path}/${f.path}`, f.status);
+      S.changeIndex.set(joinPath(r.path, f.path), f.status);
       total++;
     }
   }
@@ -397,7 +403,7 @@ function renderChanges() {
       ));
     if (n) {
       for (const f of r.files) {
-        const abs = `${r.path}/${f.path}`;
+        const abs = joinPath(r.path, f.path);
         card.append(h('div', {
           class: 'file-row', title: `${f.path}\nClick: view diff · Alt-click: insert path · drag onto an agent`, draggable: true,
           ondragstart: (e) => { e.dataTransfer.setData('text/x-aw-path', abs); e.dataTransfer.setData('text/plain', abs); },
@@ -458,7 +464,7 @@ function codeView(text, classify) {
 async function viewFile(p) {
   try {
     const f = await api('GET', `/api/file?path=${encodeURIComponent(p)}`);
-    const title = `${p.replace(/^\/Users\/[^/]+/, '~')}  ·  ${(f.size / 1024).toFixed(1)} KB${f.truncated ? ' (truncated)' : ''}`;
+    const title = `${tilde(p)}  ·  ${(f.size / 1024).toFixed(1)} KB${f.truncated ? ' (truncated)' : ''}`;
     if (f.binary) return openViewer(title, h('div', { class: 'empty' }, 'Binary file'), p);
     openViewer(title, codeView(f.content), p);
   } catch (e) { toast(e.message, 'err'); }
@@ -470,7 +476,7 @@ async function viewDiff(repo, f) {
     const node = diff.trim()
       ? codeView(diff, (l) => (l.startsWith('@@') ? 'hunk' : /^(diff --git|index |--- |\+\+\+ |new file|deleted file|similarity|rename )/.test(l) ? 'meta' : l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : ''))
       : h('div', { class: 'empty' }, 'No textual diff.');
-    openViewer(`${repo.name}/${f.path}  ·  diff vs ${repo.base}`, node, `${repo.path}/${f.path}`);
+    openViewer(`${repo.name}/${f.path}  ·  diff vs ${repo.base}`, node, joinPath(repo.path, f.path));
   } catch (e) { toast(e.message, 'err'); }
 }
 
@@ -740,7 +746,7 @@ function repoSettings(repo) {
   };
   redraw();
   modal({
-    title: `Repo settings · ${repo.path.replace(/^\/Users\/[^/]+/, '~')}`,
+    title: `Repo settings · ${tilde(repo.path)}`,
     body: [
       h('div', { class: 'logo-edit' }, preview,
         h('div', { class: 'field', style: { flex: 1 } }, h('span', {}, 'Logo'),
@@ -913,6 +919,8 @@ async function reloadState({ rebuild = false } = {}) {
   const agentsChanged = JSON.stringify(st.agents.map((a) => [a.id, a.name, a.color, a.cwd])) !== JSON.stringify(S.agents.map((a) => [a.id, a.name, a.color, a.cwd]));
   const reposChanged = JSON.stringify(st.repos.map((r) => [r.path, r.name, r.color, r.logo])) !== JSON.stringify(S.repos.map((r) => [r.path, r.name, r.color, r.logo]));
   S.config = st.config;
+  S.home = st.home;
+  S.sep = st.sep;
   S.configPath = st.configPath;
   S.defaultPrompts = st.defaultPrompts;
   S.agents = st.agents;

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -128,6 +129,9 @@ app.get('/api/state', wrap((req, res) => {
     thread: ws.thread || null,
     running: runningByThread(),
     config: cfg,
+    home: os.homedir(),
+    sep: path.sep,
+    platform: process.platform,
     configPath: CONFIG_PATH,
     defaultPrompts: DEFAULT_PROMPTS,
     workspaceRoot: workspaceRoot(),
