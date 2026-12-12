@@ -415,6 +415,7 @@ app.delete('/api/threads/:id', wrap((req, res) => {
   }
   const reviewDir = path.join(path.resolve(expandHome(t.root || cfg.workspaceRoot || '~')), '.workbench', t.taskId || t.id);
   if (/[\\/]\.workbench[\\/][\w-]+$/.test(reviewDir)) fs.rmSync(reviewDir, { recursive: true, force: true });
+  fs.rmSync(attachDir(t.id), { recursive: true, force: true });
   delete threads[t.id];
   saveThreads(threads);
   broadcast({ type: 'thread-deleted', id: t.id, repo: t.repo });
@@ -430,6 +431,29 @@ app.post('/api/terminal/restart', wrap((req, res) => {
   const t = terms.start(termId(ws, agentId), { ...launchSpec(agent, ws, bare), cols: req.body?.cols, rows: req.body?.rows });
   for (const c of req.body.watchers === false ? [] : clients) if (c.watching?.has(t.id)) terms.attach(t.id, c);
   res.json({ ok: true });
+}));
+
+// ---- Pictures and files pasted or dropped onto a pane: saved here, and their path goes to the agent,
+// the same way a terminal passes a dropped file. Claude Code and Codex attach image paths as images.
+const ATTACH = path.join(CONFIG_DIR, 'attachments');
+const attachDir = (threadId) => path.join(ATTACH, String(threadId).replace(/[^\w-]/g, '_'));
+const EXT = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp', 'image/bmp': '.bmp', 'image/svg+xml': '.svg', 'application/pdf': '.pdf' };
+app.post('/api/attachment', express.raw({ type: () => true, limit: '50mb' }), wrap((req, res) => {
+  const id = String(req.query.id || '');
+  const { key } = parseTermId(id);
+  if (!threads[key]) throw new Error('Unknown thread');
+  if (!req.body?.length) throw new Error('Empty file');
+  const type = String(req.headers['content-type'] || '').split(';')[0];
+  let name = path.basename(String(req.query.name || '')).replace(/[^\w.-]+/g, '-').replace(/^[-.]+/, '').slice(-80);
+  if (!name || name === 'image.png') name = `pasted${EXT[type] || ''}`;
+  if (!path.extname(name) && EXT[type]) name += EXT[type];
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+  const dir = attachDir(key);
+  fs.mkdirSync(dir, { recursive: true });
+  let file = path.join(dir, `${stamp}-${name}`);
+  for (let i = 2; fs.existsSync(file); i++) file = path.join(dir, `${stamp}-${i}-${name}`);
+  fs.writeFileSync(file, req.body);
+  res.json({ path: file });
 }));
 
 app.post('/api/paste', wrap((req, res) => {

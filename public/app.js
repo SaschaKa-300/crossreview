@@ -221,15 +221,26 @@ function buildPanes() {
 
     el.addEventListener('mousedown', () => setActive(agent.id, false));
     // Drop a path from the file tree / changes list.
-    el.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('text/x-aw-path')) { e.preventDefault(); el.classList.add('drop'); } });
+    el.addEventListener('dragover', (e) => {
+      const t = e.dataTransfer.types;
+      if (t.includes('text/x-aw-path') || t.includes('Files')) { e.preventDefault(); el.classList.add('drop'); }
+    });
     el.addEventListener('dragleave', () => el.classList.remove('drop'));
     el.addEventListener('drop', (e) => {
       el.classList.remove('drop');
       const p = e.dataTransfer.getData('text/x-aw-path');
-      if (!p) return;
-      e.preventDefault();
-      insertPath(agent.id, p);
+      if (p) { e.preventDefault(); insertPath(agent.id, p); return; }
+      const files = [...(e.dataTransfer.files || [])];
+      if (files.length) { e.preventDefault(); attachFiles(agent.id, files); }
     });
+    // Pictures (a screenshot, an image copied in a browser) and files copied in Finder/Explorer.
+    el.addEventListener('paste', (e) => {
+      const files = [...(e.clipboardData?.items || [])].filter((i) => i.kind === 'file').map((i) => i.getAsFile()).filter(Boolean);
+      if (!files.length) return;
+      e.preventDefault();
+      e.stopPropagation();
+      attachFiles(agent.id, files);
+    }, true);
     if (S.sock?.readyState === 1) attachPane(agent.id);
   }
   setActive(S.activeId, false);
@@ -273,6 +284,28 @@ function insertPath(agentId, absPath) {
   send({ type: 'input', id: termId(agentId), data: `\x1b[200~${text}\x1b[201~` });
   setActive(agentId);
   toast(`→ ${agent.name}: ${text.trim()}`);
+}
+
+/** Save pasted/dropped files on the server and paste their paths into the agent, like a terminal does. */
+async function attachFiles(agentId, files) {
+  const agent = S.agents.find((a) => a.id === agentId);
+  const id = termId(agentId);
+  const paths = [];
+  for (const f of files) {
+    try {
+      const res = await fetch(`/api/attachment?id=${encodeURIComponent(id)}&name=${encodeURIComponent(f.name || '')}`, {
+        method: 'POST', headers: { 'X-Workbench': '1', 'Content-Type': f.type || 'application/octet-stream' }, body: f,
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || res.statusText);
+      paths.push(/\s/.test(j.path) ? `"${j.path}"` : j.path);
+    } catch (e) { toast(`Could not attach ${f.name || 'the picture'}: ${e.message}`, 'err'); }
+  }
+  if (!paths.length) return;
+  const text = `${paths.join(' ')} `;
+  send({ type: 'input', id, data: `\x1b[200~${text}\x1b[201~` });
+  setActive(agentId);
+  toast(`→ ${agent?.name || agentId}: ${paths.length === 1 ? 'picture attached' : `${paths.length} files attached`}`);
 }
 
 function renderRoles() {

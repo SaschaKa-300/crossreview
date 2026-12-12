@@ -9,6 +9,9 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   image, or the logo/favicon found in the repo), and the header bar takes on the repo's color so you always know where
   you are. Inside a repo you can run several **threads** side by side as tabs. Each thread has its own three agent
   terminals, its own dev and reviewers, and its own round counter.
+- **Pictures and files.** Paste a screenshot (`⌘V` / `Ctrl+V`) or drop pictures and files onto an agent pane. They are
+  saved under `~/.crossreview/attachments/` and their path goes to the agent, as a terminal does when you drop a file,
+  so Claude Code and Codex attach them as images.
 - **Threads name themselves.** After the third message in a thread, its dev agent is asked once, in a separate one-shot
   run, for a short title. A name you typed yourself is never replaced. Right-click a thread tab, or use 🗑 in the
   history, to delete a thread with its saved output and review files.

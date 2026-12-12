@@ -89,6 +89,11 @@ test('chat, auto-name, diff and commit with a fake agent', { timeout: 120000 }, 
       sock.send(JSON.stringify({ type: 'input', id, data: '\r' }));
       await until(() => out.includes(`you said: ${msg}`), 10000, `echo of "${msg}"`);
     }
+    // A picture pasted onto the pane is saved and its path is handed to the agent.
+    const up = await fetch(`${base}/api/attachment?id=${encodeURIComponent(id)}&name=image.png`, { method: 'POST', headers: { ...H, 'Content-Type': 'image/png' }, body: Buffer.from([0x89, 0x50, 0x4e, 0x47]) });
+    const att = await up.json();
+    assert.ok(up.ok && fs.existsSync(att.path) && att.path.endsWith('.png'), JSON.stringify(att));
+
     const named = await until(async () => (await api('GET', `/api/threads/${thread.id}`)).title, 40000, 'thread title');
     assert.equal(named, 'Fix the login bug');
 
