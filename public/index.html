@@ -26,7 +26,8 @@
     </label>
     <button id="round-badge" title="Review round and history"></button>
     <div class="spacer"></div>
-    <button id="btn-keys" class="ghost" title="Keyboard shortcuts" data-icon="keys"></button>
+    <button id="btn-palette" class="ghost" title="Command palette" data-icon="search"><kbd>⌘K</kbd></button>
+    <button id="btn-inbox" class="ghost" title="Inbox" data-icon="inbox"><span id="inbox-count"></span></button>
     <button id="btn-settings" class="ghost" title="Settings and prompts" data-icon="settings"><span>Settings</span></button>
   </header>
 
@@ -61,25 +62,33 @@
         <div id="thread-tabs"></div>
         <button id="btn-new-task" class="ghost small" data-icon="plus" title="New thread (⌃⇧T)">New thread</button>
         <div class="spacer"></div>
-        <button id="btn-layout" class="ghost small" data-icon="expand" title="Toggle focus layout (Alt+0)">Focus</button>
+        <button id="btn-layout" class="ghost small" title="Layout (Alt+0 to focus)" aria-label="Layout"></button>
       </div>
       <div id="focus-switch"></div>
       <div id="panes"></div>
       <div id="loopbar">
-        <div class="loop-row roles">
+        <div class="loop-row">
+          <button id="steps" class="ghost" title="Review round and history"></button>
+          <div class="spacer"></div>
+          <div id="review-status" class="chips"></div>
+          <button id="btn-roles" class="ghost small" title="Roles and review options" aria-expanded="false"></button>
+        </div>
+        <div class="loop-row roles hidden">
           <label for="dev-pick">Dev</label>
           <select id="dev-pick" aria-label="Developer"></select>
           <span class="divider"></span>
           <label>Reviewers</label>
           <div id="rev-pick" class="chips"></div>
           <div class="spacer"></div>
-          <div id="review-status" class="chips"></div>
+          <label class="check"><input type="checkbox" id="preview-toggle" /> Preview prompts</label>
+          <button id="repeat" class="small">Request again</button>
+          <button id="complete" class="small">Mark complete</button>
         </div>
         <div class="loop-row prompt">
           <input id="custom-line" placeholder="Add review instructions (optional)" spellcheck="false" />
-          <label class="check" title="Edit the prompt before sending"><input type="checkbox" id="preview-toggle" /> Preview</label>
+          <button id="next-thread" class="primary hidden" data-icon="plus">New thread</button>
           <button id="btn-review" class="primary" data-icon="review">Request review <kbd>⌃⇧R</kbd></button>
-          <button id="btn-feedback" data-icon="send">Send to dev <kbd>⌃⇧F</kbd></button>
+          <button id="btn-feedback" class="primary" data-icon="send">Send to dev <kbd>⌃⇧F</kbd></button>
         </div>
       </div>
     </section>
@@ -87,11 +96,13 @@
 
   <footer id="jobs" class="collapsed">
     <div id="jobs-head">
-      <button class="ghost small" id="btn-jobs-toggle" data-icon="terminal" aria-expanded="false">Jobs<span id="jobs-summary"></span><span data-icon="down"></span></button>
+      <button class="ghost small" id="git-summary" title="Show changes"></button>
+      <button class="ghost small" id="agent-summary" title="Agent activity across threads"></button>
       <div class="spacer"></div>
+      <button class="ghost small" id="btn-jobs-toggle" title="Job output"  data-icon="terminal" aria-expanded="false"><span id="jobs-summary"></span></button>
       <button id="btn-schedules" class="ghost small" data-icon="clock" title="Cron schedules and execution history">Schedules</button>
       <span id="shell-name"></span>
-      <span id="connection" role="status">Connecting</span>
+      <button id="connection" class="ghost small" title="Connection details">Connecting</button>
     </div>
     <div id="jobs-list"></div>
   </footer>

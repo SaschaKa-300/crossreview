@@ -1,3 +1,6 @@
+import { workspace } from './layout.js';
+import { palette } from './palette.js';
+import { attention } from './attention.js';
 import { schedulePanel } from './schedules.js';
 import { icon } from './icons.js';
 import { Terminal } from '/vendor/xterm/lib/xterm.mjs';
@@ -79,6 +82,8 @@ const S = {
   sock: null,
 };
 const schedules = schedulePanel({ h, api, modal, toast, state: S });
+const layout = workspace({ $, h, S, setActive, restartPane, toast });
+const inbox = attention({ $, h, S, api, modal, toast, selectThread, setActive, agentName, schedules, basename });
 const termId = (agentId) => `${S.thread}|${agentId}`;
 const paneFor = (tid) => {
   const i = String(tid).lastIndexOf('|');
@@ -91,6 +96,7 @@ function connect() {
   const ws = new WebSocket(`ws://${location.host}/ws`);
   S.sock = ws;
   ws.onopen = () => {
+    inbox.load().catch((e) => toast(e.message, 'err'));
     schedules.refresh();
     $('#connection').textContent = 'Connected';
     $('#connection').classList.add('online');
@@ -100,6 +106,10 @@ function connect() {
     const msg = JSON.parse(ev.data);
     const pane = msg.id ? paneFor(msg.id) : null;
     switch (msg.type) {
+      case 'activity':
+      case 'inbox':
+        inbox.receive(msg);
+        break;
       case 'replay':
         if (pane) {
           pane.exited = false;
@@ -124,7 +134,7 @@ function connect() {
         if (pane) pane.term.write('', () => { pane.marker?.dispose(); pane.marker = pane.term.registerMarker(0); });
         break;
       case 'output':
-        if (pane) { pane.term.write(msg.data); markBusy(msg.id.slice(msg.id.lastIndexOf('|') + 1)); }
+        if (pane) pane.term.write(msg.data);
         break;
       case 'exit':
         if (pane) showExit(pane, msg);
@@ -169,15 +179,6 @@ function connect() {
 const send = (msg) => S.sock?.readyState === 1 && S.sock.send(JSON.stringify(msg));
 
 // ---------------------------------------------------------------- panes
-const busyTimers = {};
-function markBusy(id) {
-  const dot = $(`.pane[data-id="${id}"] .busy`);
-  if (!dot) return;
-  dot.classList.add('on');
-  clearTimeout(busyTimers[id]);
-  busyTimers[id] = setTimeout(() => dot.classList.remove('on'), 1200);
-}
-
 function showExit(pane, msg) {
   const missing = msg.exitCode === 127;
   const name = pane.agent.name;
@@ -202,6 +203,7 @@ function buildPanes() {
   if (!S.agents.some((a) => a.id === S.activeId)) S.activeId = S.agents[0]?.id;
   $('#loopbar').classList.toggle('hidden', !S.agents.length);
   if (!S.agents.length) {
+    layout.init();
     $('#path-target').textContent = 'No active agent';
     wrap.append(h('div', { class: 'no-agents' }, icon('terminal', 28), h('strong', {}, 'No agents enabled'),
       h('button', { onclick: settingsDialog }, 'Choose agents')));
@@ -214,18 +216,15 @@ function buildPanes() {
       if (upload.files.length) attachFiles(agent.id, [...upload.files]);
       upload.value = '';
     } });
-    const focus = () => { setActive(agent.id); toggleFocusLayout(true); };
     const btn = (symbol, title, action) => h('button', { class: 'ghost small', title, 'aria-label': title, onclick: action }, icon(symbol, 15));
     const el = h('div', { class: 'pane', 'data-id': agent.id, style: { '--pane-color': agent.color || '#6aa5ff' } },
       h('div', { class: 'pane-head' },
-        h('span', { class: 'pdot' }),
+        icon(['claude', 'codex', 'agy'].includes(agent.id) ? agent.id : 'terminal', 18),
         h('span', { class: 'pname', title: `${agent.name} · Alt+${i + 1}` }, agent.name),
         h('span', { class: 'role' }),
-        h('span', { class: 'busy', title: 'Producing output' }),
         h('div', { class: 'spacer' }),
-        btn('expand', 'Focus this pane', focus),
-        btn('retry', `Restart ${agent.name}`, () => restartPane(agent.id)),
-        btn('terminal', 'Replace this agent with a plain shell', () => restartPane(agent.id, true))),
+        h('span', { class: 'state' }),
+        btn('more', agent.name + ' options')),
       body, notice,
       h('div', { class: 'pane-foot' },
         upload, btn('attach', 'Attach files to ' + agent.name, () => upload.click()),
@@ -288,7 +287,7 @@ function buildPanes() {
     }, 60));
     pane.observer.observe(body);
 
-    el.addEventListener('mousedown', () => setActive(agent.id, false));
+    el.addEventListener('mousedown', () => { if (!el.classList.contains('folded')) setActive(agent.id, false); });
     // Drop a path from the file tree / changes list.
     el.addEventListener('dragover', (e) => {
       const t = e.dataTransfer.types;
@@ -312,6 +311,8 @@ function buildPanes() {
     }, true);
     if (S.sock?.readyState === 1) attachPane(agent.id);
   }
+  layout.init();
+  inbox.status();
   setActive(S.activeId, false);
   renderRoles();
 }
@@ -333,6 +334,7 @@ async function restartPane(id, shellOnly = false) {
 
 function setActive(id, focus = true) {
   if (!id || !S.panes[id]) return;
+  if (focus) layout.reveal(id);
   S.activeId = id;
   localStorage.setItem('aw.active', id);
   for (const [pid, p] of Object.entries(S.panes)) p.el.classList.toggle('active', pid === id);
@@ -346,14 +348,7 @@ function setActive(id, focus = true) {
   }
 }
 
-function toggleFocusLayout(force) {
-  const panes = $('#panes');
-  const on = force ?? !panes.classList.contains('focus');
-  panes.classList.toggle('focus', on);
-  $('#btn-layout').replaceChildren(icon(on ? 'columns' : 'expand', 15), on ? 'Columns' : 'Focus');
-  $('#btn-layout').setAttribute('aria-pressed', on);
-  localStorage.setItem('aw.focus', on ? '1' : '');
-}
+function toggleFocusLayout(force) { layout.focus(force); }
 
 function canInsert(id) {
   if (S.sock?.readyState !== 1 || !S.panes[id] || S.panes[id].exited) {
@@ -534,6 +529,12 @@ async function refreshChanges() {
     }
   }
   $('#changes-count').textContent = total || '';
+  const repo = S.repo !== '*' && S.changes.find((r) => r.path === S.repo);
+  const files = S.changes.flatMap((r) => r.files || []);
+  const sum = (k) => files.reduce((n, f) => n + (f[k] || 0), 0);
+  $('#git-summary').replaceChildren(icon('branch', 14), h('span', {}, repo?.branch || `${total} changes`),
+    ...[repo && (repo.ahead || repo.behind) ? `↑${repo.ahead} ↓${repo.behind}` : null,
+      total && h('span', { class: 'st-A' }, '+' + sum('add')), total && h('span', { class: 'st-D' }, '−' + sum('del'))].filter(Boolean));
   if (S.repo !== '*') $('#repo-branch').textContent = S.changes.find((c) => c.path === S.repo)?.branch ? `⎇ ${S.changes.find((c) => c.path === S.repo).branch}` : '';
   renderChanges();
   recolorTree();
@@ -672,12 +673,22 @@ function renderLoop() {
   if (!L) return;
   if (S.pendingTitle != null) L.title = S.pendingTitle;
   else if (document.activeElement !== $('#task-title')) $('#task-title').value = L.title || '';
-  const phaseText = { implementing: 'Implementing', reviewing: 'In review', fixing: 'Fixing' }[L.phase] || L.phase;
   const reviewing = L.phase === 'reviewing';
-  $('#round-badge').replaceChildren(icon('retry', 14), `Round ${L.round}`, h('span', {}, phaseText));
-  $('#btn-review').classList.toggle('primary', !reviewing);
-  $('#btn-feedback').classList.toggle('primary', reviewing);
-  $('#custom-line').placeholder = reviewing ? 'Add instructions for the dev (optional)' : 'Add review instructions (optional)';
+  const complete = L.phase === 'complete';
+  const step = ['implementing','reviewing','fixing','complete'].indexOf(L.phase);
+  $('#steps').replaceChildren(...['Implement','Review','Fix','Complete'].map((text, i) =>
+    h('span', { class: i < step || complete ? 'done' : i === step ? 'current' : '' }, i < step || complete ? icon('check', 13) : null, text)));
+  $('#round-badge').replaceChildren(icon('retry', 14), `Round ${L.round}`);
+  $('#btn-roles').replaceChildren(h('span', {}, reviewing ? 'Roles' : [agentName(L.dev), L.reviewers.map(agentName).join(' + ') || 'Choose reviewers'].join(' → ')), icon('down', 14));
+  $('#btn-review').classList.toggle('hidden', reviewing || complete);
+  $('#btn-review').textContent = L.phase === 'fixing' ? 'Request another review' : 'Request review';
+  $('#btn-feedback').classList.toggle('hidden', !reviewing);
+  $('#btn-feedback').textContent = 'Send reviews to ' + agentName(L.dev);
+  $('#next-thread').classList.toggle('hidden', !complete);
+  $('#complete').textContent = complete ? 'Reopen' : 'Mark complete';
+  $('#repeat').classList.toggle('hidden', !reviewing);
+  $('#custom-line').classList.toggle('hidden', complete);
+  $('#custom-line').placeholder = reviewing ? 'Instructions for ' + agentName(L.dev) : 'Review instructions';
   const dev = $('#dev-pick');
   dev.replaceChildren(...S.agents.map((a) => h('option', { value: a.id, selected: L.dev === a.id }, a.name)));
   dev.onchange = () => updateLoop({ dev: dev.value, reviewers: L.reviewers.filter((id) => id !== dev.value) });
@@ -807,7 +818,7 @@ async function doFeedback({ custom, text }) {
 
 function roundDialog() {
   const round = h('input', { type: 'number', min: '1', value: S.loop.round, style: { width: '90px' } });
-  const phase = h('select', {}, ['implementing', 'reviewing', 'fixing'].map((p) => h('option', { value: p, selected: S.loop.phase === p }, p)));
+  const phase = h('select', {}, ['implementing', 'reviewing', 'fixing', 'complete'].map((p) => h('option', { value: p, selected: S.loop.phase === p }, p)));
   const hist = (S.loop.history || []).slice(-12).map((e) => h('div', { class: 'empty', style: { padding: 0 } },
     `${new Date(e.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · round ${e.round} · ${e.kind}${e.to ? ' → ' + e.to.map(agentName).join(', ') : ''}${e.repo ? ' ' + e.repo : ''}${e.custom ? ` · “${e.custom}”` : ''}`));
   modal({
@@ -836,13 +847,12 @@ function onJobMessage(msg) {
           h('span', { class: 'jst' }), h('b', {}, j.title), h('span', { class: 'cmd' }, j.command)),
         h('pre', {}, j.output || ''));
       $('#jobs-list').prepend(el);
-      $('#jobs').classList.remove('collapsed');
-      $('#btn-jobs-toggle').setAttribute('aria-expanded', 'true');
+
     }
     const stEl = $('.jst', el);
     stEl.className = `jst ${j.status}`;
     stEl.textContent = { running: '●', ok: '✓', failed: '✕' }[j.status];
-    if (j.status !== 'running') toast(`${j.title}: ${j.status === 'ok' ? 'done' : `failed (exit ${j.exitCode})`}`, j.status === 'ok' ? 'ok' : 'err');
+    if (!msg.replay && j.status !== 'running') toast(`${j.title}: ${j.status === 'ok' ? 'done' : `failed (exit ${j.exitCode})`}`, j.status === 'ok' ? 'ok' : 'err');
     if (j.status !== 'running') refreshChanges();
     updateJobsSummary();
   } else {
@@ -985,6 +995,16 @@ function addRepoDialog() {
 // ---------------------------------------------------------------- settings
 function settingsDialog() {
   const c = S.config;
+  const theme = h('select', {}, ['system', 'dark', 'light'].map((value) =>
+    h('option', { value, selected: value === localStorage.getItem('aw.theme') }, value[0].toUpperCase() + value.slice(1))));
+  const notify = h('input', { type: 'checkbox', checked: localStorage.getItem('aw.notify') === '1' });
+  notify.onchange = async () => {
+    if (!notify.checked) return;
+    if (await window.Notification?.requestPermission() !== 'granted') {
+      notify.checked = false;
+      toast('Allow notifications in your browser settings.', 'err');
+    }
+  };
   const review = h('textarea', { rows: 12, value: c.prompts.review });
   const feedback = h('textarea', { rows: 8, value: c.prompts.feedback });
   const root = h('input', { value: c.workspaceRoot });
@@ -1081,6 +1101,8 @@ function settingsDialog() {
       h('div', { class: 'field' }, h('span', {}, 'Agents', h('span', { class: 'help' }, S.windows ? ' · use commands or paths like "C:\\Program Files\\Tool\\agent.exe" --flag' : ' · one pane per enabled agent, in this order')), agentList, h('div', {}, presetPick)),
       doctorBox,
       h('div', { class: 'preferences' },
+        h('label', { class: 'check' }, 'Theme', theme),
+        h('label', { class: 'check' }, notify, 'Desktop notifications'),
         h('label', { class: 'check' }, 'Terminal font size', fontSize),
         S.windows && h('label', { class: 'check' }, openAsTab, 'Open in a browser tab on next launch'),
         h('label', { class: 'check' }, autoSubmit, 'Press Enter after pasting prompts'),
@@ -1110,12 +1132,14 @@ function settingsDialog() {
         if (!Array.isArray(next?.agents)) throw new Error('Config needs a list of agents.');
         const commandsChanged = next.agents.some((a) => c.agents.find((o) => o.id === a.id)?.command !== a.command || (c.agents.find((o) => o.id === a.id)?.cwd || '') !== (a.cwd || ''));
         await api('PUT', '/api/config', next);
-        localStorage.setItem('aw.fontSize', fontSize.value);
-        for (const p of Object.values(S.panes)) {
-          p.term.options.fontSize = Number(fontSize.value);
-          if (p.el.clientWidth) p.fit.fit();
+        localStorage.setItem('aw.theme', theme.value);
+        localStorage.setItem('aw.notify', notify.checked ? '1' : '');
+        layout.theme();
+        if (fontSize.value !== String(localStorage.getItem('aw.fontSize') || (S.windows ? 14 : 12.5))) {
+          localStorage.setItem('aw.fontSize', fontSize.value);
+          for (const id of Object.keys(S.panes)) layout.zoom(id, 0);
         }
-        toast(commandsChanged ? 'Saved. Restart a pane (↻) to use its new command or folder.' : 'Saved.', 'ok');
+        toast(commandsChanged ? 'Saved. Restart a pane from its menu to use its new command or folder.' : 'Saved.', 'ok');
       },
     }],
   });
@@ -1168,7 +1192,7 @@ async function reloadState({ rebuild = false } = {}) {
   renderLoop();
   renderThreadTabs();
   renderUsage();
-  for (const j of st.jobs || []) if (!jobEls[j.id]) onJobMessage({ type: 'job', job: j });
+  for (const j of st.jobs || []) if (!jobEls[j.id]) onJobMessage({ type: 'job', job: j, replay: true });
 }
 
 // ---------------------------------------------------------------- repos & threads
@@ -1237,7 +1261,6 @@ async function selectThread(id) {
   $('#custom-line').value = drafts.get(id) || '';
   send({ type: 'detach' });
   S.thread = id;
-  localStorage.setItem(`aw.thread.${S.repo}`, id);
   const thread = await api('GET', `/api/threads/${id}`);
   if (S.thread !== id) return;
   S.loop = thread;
@@ -1247,6 +1270,7 @@ async function selectThread(id) {
     localStorage.setItem('aw.repo', S.repo);
     S.threads = (await api('GET', `/api/threads?repo=${encodeURIComponent(S.repo)}`)).filter((t) => !t.archived || t.id === id);
   }
+  localStorage.setItem(`aw.thread.${S.repo}`, id);
   if (!S.threads.some((t) => t.id === id)) S.threads.unshift(S.loop);
   S.loop.archived = false;
   S.pendingTitle = null;
@@ -1419,7 +1443,7 @@ function setSidebar(show) {
 
 function shortcutDialog() {
   const keys = [
-    ['Switch repository', '⌃⇧O'], ['New thread', '⌃⇧T'], ['Search threads', '⌃⇧H'],
+    ['Commands', '⌘K'], ['Zoom active terminal', '⌘+ / ⌘− / ⌘0'], ['Switch repository', '⌃⇧O'], ['New thread', '⌃⇧T'], ['Search threads', '⌃⇧H'],
     ['Focus an agent', '⌥1 – ⌥9'], ['Toggle focus layout', '⌥0'], ['Toggle sidebar', '⌥B'],
     ['Request review', '⌃⇧R'], ['Send reviews to dev', '⌃⇧F'],
     ['Preview a file', '⌥ + click'], ['Copy selection', '⌘C'], ['Paste text or files', '⌘V'],
@@ -1429,11 +1453,28 @@ function shortcutDialog() {
     keys.map(([label, key]) => h('div', {}, label, h('kbd', {}, keyLabel(key))))), actions: [{ label: 'Done' }] });
 }
 
+function commands() {
+  palette({ h, api, modal, toast, S, basename, viewFile, selectThread, selectRepo, commands: [
+    ['New thread', 'plus', () => newThread()],
+    ...S.agents.map((a) => ['Focus ' + a.name, 'terminal', () => setActive(a.id)]),
+    ['Request review', 'review', () => guarded(requestReview)],
+    ['Send reviews to developer', 'send', () => guarded(sendFeedback)],
+    ['Create scheduled task', 'clock', () => schedules.show({ create: true })],
+    ['Schedules and history', 'clock', () => schedules.show()],
+    ['Open inbox', 'inbox', inbox.show],
+    ['Layout · side by side', 'columns', () => layout.layout('columns')],
+    ['Layout · stacked', 'stack', () => layout.layout('rows')],
+    ['Layout · toggle focus', 'expand', () => layout.focus()],
+    ['Toggle full screen', 'expand', layout.fullscreen],
+    ['Settings', 'settings', settingsDialog],
+    ['Keyboard shortcuts', 'keys', shortcutDialog],
+  ] });
+}
+
 function wireUi() {
   for (const el of document.querySelectorAll('[data-icon]')) el.prepend(icon(el.dataset.icon));
   setSidebar(window.innerWidth > 760 && localStorage.getItem('aw.collapsed') !== '1');
   $('#btn-sidebar').onclick = () => setSidebar($('#main').classList.contains('collapsed'));
-  $('#btn-keys').onclick = shortcutDialog;
   for (const b of document.querySelectorAll('.tabs button[data-tab]')) {
     b.addEventListener('click', () => {
       $('.sidebar-hint').classList.toggle('hidden', b.dataset.tab !== 'files');
@@ -1454,7 +1495,21 @@ function wireUi() {
   });
   $('#thread-q').addEventListener('input', debounce(loadThreadList, 200));
   $('#thread-all').onchange = loadThreadList;
-  $('#btn-layout').onclick = () => toggleFocusLayout();
+  $('#btn-palette').onclick = commands;
+  $('#steps').onclick = roundDialog;
+  $('#btn-roles').onclick = () => {
+    const hidden = $('.roles').classList.toggle('hidden');
+    $('#btn-roles').setAttribute('aria-expanded', !hidden);
+  };
+  $('#btn-review').addEventListener('click', () => {
+    if (!S.loop?.reviewers.length && $('.roles').classList.contains('hidden')) $('#btn-roles').click();
+  });
+  $('#next-thread').onclick = () => newThread();
+  $('#complete').onclick = () => {
+    updateLoop({ phase: S.loop.phase === 'complete' ? 'implementing' : 'complete' });
+    $('#btn-roles').click();
+  };
+  $('#repeat').onclick = () => guarded(requestReview);
   $('#btn-review').onclick = () => guarded(requestReview);
   $('#btn-feedback').onclick = () => guarded(sendFeedback);
   $('#round-badge').onclick = roundDialog;
@@ -1462,7 +1517,10 @@ function wireUi() {
   $('#viewer-close').onclick = closeViewer;
   $('#viewer-insert').onclick = () => viewerPath && insertPath(S.activeId, viewerPath);
   $('#btn-schedules').onclick = (e) => { e.stopPropagation(); schedules.show(); };
-  $('#jobs-head').onclick = () => {
+  $('#git-summary').onclick = () => { setSidebar(true); $('[data-tab="changes"]').click(); };
+  $('#connection').onclick = () => modal({ title: $('#connection').textContent,
+    body: [h('code', {}, location.origin), h('span', {}, $('#shell-name').title)], actions: [{ label: 'Done' }] });
+  $('#btn-jobs-toggle').onclick = () => {
     const c = $('#jobs').classList.toggle('collapsed');
     $('#btn-jobs-toggle').setAttribute('aria-expanded', !c);
   };
@@ -1476,7 +1534,6 @@ function wireUi() {
   $('#custom-line').addEventListener('keydown', (e) => {
     if (S.loop && e.key === 'Enter' && !e.shiftKey && !e.isComposing && !e.repeat) { e.preventDefault(); guarded(S.loop.phase === 'reviewing' ? sendFeedback : requestReview); }
   });
-  if (localStorage.getItem('aw.focus')) toggleFocusLayout(true);
 
   // Sidebar resize
   const rz = $('#resizer');
@@ -1498,7 +1555,18 @@ function wireUi() {
 
   // Shortcuts. Captured before xterm so they work while a terminal has focus.
   window.addEventListener('keydown', (e) => {
-    if ($('#modal').open || e.isComposing) return;
+    if ($('#modal').open || e.isComposing || $('.popup:popover-open')) return;
+    if ((IS_MAC ? e.metaKey : e.ctrlKey) && !e.altKey) {
+      if (e.code === 'KeyK' && !e.shiftKey) { e.preventDefault(); e.stopPropagation(); commands(); return; }
+      if (['=', '+', '-', '0'].includes(e.key)) {
+        e.preventDefault(); e.stopPropagation();
+        layout.zoom(S.activeId, e.key === '0' ? 0 : e.key === '-' ? -1 : 1);
+        return;
+      }
+    }
+    if (e.key === 'Escape' && document.body.classList.contains('zen')) {
+      e.stopPropagation(); layout.fullscreen(); return;
+    }
     if (e.altKey && !e.metaKey && !e.ctrlKey && e.code === 'KeyB') {
       e.preventDefault(); e.stopPropagation(); $('#btn-sidebar').click(); return;
     }

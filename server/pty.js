@@ -11,7 +11,8 @@ const SCROLLBACK_BYTES = 400_000;
  * output is kept in a ring buffer and replayed when a client reattaches.
  */
 export class TerminalManager {
-  constructor() {
+  constructor(signal = () => {}) {
+    this.signal = signal;
     this.terms = new Map(); // id -> { proc, buffer, clients:Set, cols, rows, cwd, command, exited, transcript }
     // Save output to disk every few seconds so threads can be reopened and searched later.
     this.flusher = setInterval(() => this.flushAll(), 5000);
@@ -65,6 +66,8 @@ export class TerminalManager {
     const proc = pty.spawn(shell, args, { name: 'xterm-256color', cols, rows, cwd: dir, env });
     const term = { id, proc, startedAt: Date.now(), buffer: previous, total: previous.length, transcript, dirty: !!previous, mark: null, clients: new Set(), cols, rows, cwd: dir, command, exited: false, lastOutput: Date.now() };
     proc.onData((data) => {
+      if (this.terms.get(id) !== term) return;
+      this.signal(id, 'output', data);
       term.buffer += data;
       term.total += data.length;
       if (term.buffer.length > SCROLLBACK_BYTES) term.buffer = term.buffer.slice(-SCROLLBACK_BYTES);
@@ -73,11 +76,14 @@ export class TerminalManager {
       for (const c of term.clients) if (c.readyState === 1) c.send(JSON.stringify({ type: 'output', id, data }));
     });
     proc.onExit(({ exitCode }) => {
+      if (this.terms.get(id) !== term) return;
+      this.signal(id, 'exit', exitCode);
       term.exited = true;
       term.exitCode = exitCode;
       for (const c of term.clients) if (c.readyState === 1) c.send(JSON.stringify({ type: 'exit', id, exitCode }));
     });
     this.terms.set(id, term);
+    this.signal(id, 'start');
     return term;
   }
 
@@ -98,7 +104,10 @@ export class TerminalManager {
 
   write(id, data) {
     const t = this.terms.get(id);
-    if (t && !t.exited) t.proc.write(data);
+    if (t && !t.exited) {
+      this.signal(id, 'input', data);
+      t.proc.write(data);
+    }
   }
 
   /** Paste text the way a terminal does (bracketed paste) and optionally press Enter. */
@@ -132,6 +141,7 @@ export class TerminalManager {
     t.clients.clear();
     try { t.proc.kill(); } catch {}
     this.terms.delete(id);
+    this.signal(id, 'stop');
   }
 
   status() {

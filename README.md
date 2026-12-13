@@ -11,8 +11,14 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   image, or the logo/favicon found in the repo), and the header bar takes on a tint of the repo's color so you always know where
   you are. Inside a repo you can run several **threads** side by side as tabs. Each thread has its own three agent
   terminals, its own dev and reviewers, and its own round counter.
-- **Flexible layout.** Use **Focus** for a full-width terminal and switch agents with the tabs above it. Narrow
-  windows switch to this layout automatically. Hide the sidebar with `Alt+B` to make more room for columns.
+- **Commands.** Press `Ctrl+K` (`⌘K` on Mac) to switch repos, search files or threads, focus an agent or run a command.
+- **Layout.** Drag headers to reorder panes and dividers to resize them. Double-click a header to focus or restore.
+  The layout menu offers columns, stacked panes and full screen. The pane menu controls zoom and collapse.
+  Layouts are saved per repo in this browser. Choose System, Light or Dark in Settings.
+- **Inbox.** Open a permission prompt, finished review or failed schedule across threads. Desktop notifications are
+  optional in Settings and require an open browser window. The last 100 events are stored locally in
+  `~/.crossreview/inbox.json`. Working, Ready and Waiting are estimates from terminal activity. A quiet CLI
+  may still be working. Review ready means a nonempty review file exists.
 - **Pictures and files.** Click the paperclip in a pane, paste a screenshot (`⌘V` / `Ctrl+V`) or drop pictures and files onto an agent pane. They are
   saved under `~/.crossreview/attachments/` and their path goes to the agent, as a terminal does when you drop a file,
   so Claude Code and Codex attach them as images.
@@ -26,8 +32,7 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   reorder them, give each a color. There is one pane per enabled agent.
 - **Real terminals.** Each agent runs its actual CLI (`claude`, `codex`, `agy`, `copilot`, …) in a PTY inside your login shell, so
   auth, slash commands, permissions and keybindings behave exactly as in your normal terminal. Terminals keep running
-  when you reload the tab or switch threads. When a CLI exits, use **Restart** to relaunch it. The terminal icon
-  in a pane opens a plain shell. Review prompts only go to running agent panes.
+  when you reload the tab or switch threads. When a CLI exits, use **Restart** to relaunch it. Choose **Replace with shell** in the pane menu for a plain shell. Review prompts only go to running agent panes.
 - **Agents remember their conversation.** Reopening a closed thread, or restarting the workbench, resumes each pane's
   conversation: Claude Code with `--resume <session id>` (the id is fixed when the pane starts and follows `/clear` or
   `/resume`), Codex with `codex resume <session id>` (from the open session file when available). On
@@ -41,11 +46,11 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
 - **Changes per repo.** Lists every file that differs from what you last pushed (uncommitted edits *and* local commits),
   with +/- counts. Click a file to open its diff only when you want it.
 - **Review loop.**
-  - Pick the **Dev** and one or two **Reviewers**.
+  - Open the roles dropdown above the instructions to pick the **Dev** and **Reviewers**.
   - **Request review** pastes your saved review prompt into each reviewer, with the changed-file list and the diff
     (inline if small, otherwise as a file path), plus an optional custom line. Reviewers are asked to write their
     review to a file under `.workbench/`.
-  - **Send to dev** collects those review files and pastes them into the dev's terminal with your saved
+  - **Send reviews** collects those review files and pastes them into the dev's terminal with your saved
     "address the review" prompt and optional custom line. If a reviewer didn't write its file, its terminal output
     since the request is grabbed instead and shown so you can trim it before sending.
   - A round counter in the top bar tracks round 1, 2, 3… Click it to adjust or see the history. **New thread** starts at round 1.
@@ -94,11 +99,11 @@ commands run in PowerShell.
    at the right places.
 2. Watch the **Changes** tab fill up. Click a file if you want to see its diff.
 3. Choose reviewers and press **Request review** (`⌃⇧R`). Add a custom line first if you want one.
-4. When the reviewer chips turn green (✓), press **Send to dev** (`⌃⇧F`). Click a green chip to read a review.
-5. Repeat 3–4 as needed. The badge shows the round.
+4. When the reviewer chips turn green (✓), press **Send reviews** (`⌃⇧F`). Click a green chip to read a review.
+5. Repeat 3–4 as needed, or choose **Mark complete** in the roles dropdown.
 6. **Commit…**, **Push**, **Deploy** on the repo card.
 
-Pressing **Enter** in the custom-line box sends whichever step comes next. Tick **preview** to see and edit every prompt
+Pressing **Enter** in the custom-line box sends whichever step comes next. Open the roles dropdown and tick **Preview prompts** to see and edit every prompt
 before it goes out.
 
 ### Shortcuts
@@ -116,17 +121,20 @@ before it goes out.
 | `Esc` | Close viewer / dialog |
 | `⌘↵` | Confirm a dialog |
 
-Click the keyboard icon to see the shortcuts for your platform. On Windows and Linux, use `Ctrl+Shift` for `⌃⇧`,
+Search for **Keyboard shortcuts** in the command palette. On Windows and Linux, use `Ctrl+Shift` for `⌃⇧`,
 `Alt` for `⌥` and `Ctrl+Enter` to confirm a dialog.
 
 ## Schedules and execution history
 
-Open **Schedules** in the bottom bar and choose **New schedule**. Choose a repository and supply a shell command
+Click the clock in the bottom bar and choose **New schedule**. Choose a repository and supply a shell command
 or a prompt for an enabled Claude Code or Codex CLI. Each prompt starts a separate non-interactive session using
 the configured command. Keep commands suitable for unattended execution. Use **Run now** to test a schedule
 without changing the next automatic run.
 
-Enter a five-field cron expression in the server’s local time zone. The editor previews the next three runs.
+Enter five-field cron or a phrase like `Every weekday at 7 AM`, `Every Friday at 16:30` or `Every 15 minutes`.
+Check the generated expression and next three runs in the server’s local time zone. The dashboard shows recent
+success rates and durations. **Duplicate** opens an editable copy. Expand a failed run to retry it if the
+command, repo and agent still match.
 
 | Expression | Runs |
 | --- | --- |
@@ -140,7 +148,7 @@ the next run waits. **Pause** suspends scheduling, and **Resume** starts from th
 Failed or interrupted runs stay in history. They are not retried automatically.
 
 The server checks for due work every two seconds, even with the browser closed. It does not wake the machine
-or start itself after a reboot. **Jobs** shows live output. **Schedules → Execution history** keeps the last
+or start itself after a reboot. The terminal icon in the status bar opens live job output. **Schedules → Execution history** keeps the last
 100 runs with scheduled and actual times, status, exit code and the last 32,768 characters of output.
 Schedules, prompts, commands and run history live in `~/.crossreview/schedules.json` outside your repos.
 Deleting a schedule leaves prior history and any running job intact.

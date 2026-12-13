@@ -1,0 +1,96 @@
+const labels = { idle: 'Idle', working: 'Working', reviewing: 'Reviewing', ready: 'Ready', finished: 'Ready',
+  reviewed: 'Review ready', error: 'Error', waiting: 'Waiting for input', failed: 'Schedule failed', interrupted: 'Schedule interrupted' };
+
+export function attention({ $, h, S, api, modal, toast, selectThread, setActive, agentName, schedules, basename }) {
+  let states = {}, events = [], list;
+  const title = (e) => [e.agent && agentName(e.agent), labels[e.kind]].filter(Boolean).join(' · ');
+  const relative = (at) => {
+    const m = Math.floor((Date.now() - at) / 60000);
+    return m < 1 ? 'now' : m < 60 ? m + 'm' : m < 1440 ? Math.floor(m / 60) + 'h' : Math.floor(m / 1440) + 'd';
+  };
+  const read = (id) => api('POST', '/api/inbox/' + id + '/read', {});
+  async function jump(event) {
+    try {
+      $('#modal').close();
+      if (event.run) schedules.show({ run: event.run });
+      else {
+        await selectThread(event.thread);
+        setActive(event.agent);
+      }
+      if (event.id) await read(event.id);
+    } catch (e) { toast(e.message, 'err'); }
+  }
+
+  function render() {
+    const count = events.filter((e) => !e.read).length;
+    $('#inbox-count').textContent = count || '';
+    $('#btn-inbox').title = count ? `Inbox · ${count} unread` : 'Inbox';
+    if (!list?.isConnected) return;
+    list.replaceChildren();
+    if (!events.length) list.append(h('div', { class: 'empty' }, 'You’re all caught up'));
+    if (count) list.append(h('button', { class: 'ghost small', onclick: () => read('all') }, 'Mark all read'));
+    for (const e of events) {
+      const repo = e.repo === '*' ? 'All repos' : basename(e.repo);
+      list.append(h('button', { class: 'ghost inbox-row ' + (e.read ? '' : 'unread'), onclick: () => jump(e) },
+        h('span', { class: 'state', 'data-state': e.kind }, title(e)),
+        h('span', { class: 'event-context' }, [repo, e.title || 'Untitled thread', e.kind === 'reviewed' && 'Round ' + e.round].filter(Boolean).join(' · ')),
+        h('time', { title: new Date(e.at).toLocaleString() }, relative(e.at))));
+    }
+  }
+
+  function show() {
+    list = h('div', { class: 'inbox' });
+    modal({ title: 'Inbox', body: list, actions: [] });
+    render();
+  }
+
+  function status() {
+    for (const [id, pane] of Object.entries(S.panes)) {
+      const value = states[S.thread + '|' + id] || 'idle';
+      const node = $('.state', pane.el);
+      node.dataset.state = value;
+      node.textContent = labels[value];
+      node.title = value === 'ready' ? 'No recent terminal output' : labels[value];
+    }
+    const working = Object.values(states).filter((s) => ['working', 'reviewing'].includes(s)).length;
+    const waiting = Object.values(states).filter((s) => ['waiting', 'error'].includes(s)).length;
+    $('#agent-summary').textContent = waiting ? waiting + (waiting === 1 ? ' needs attention' : ' need attention') : working ? working + ' working' : 'Agents idle';
+    $('#agent-summary').classList.toggle('warn', !!waiting);
+  }
+
+  async function agents() {
+    const threads = await api('GET', '/api/threads');
+    const rows = Object.entries(states).map(([id, value]) => {
+      const [thread, agent] = id.split('|');
+      const t = threads.find((t) => t.id === thread);
+      return h('button', { class: 'ghost inbox-row', onclick: () => jump({ thread, agent }) },
+        h('span', { class: 'state', 'data-state': value }, labels[value]),
+        h('span', { class: 'event-context' }, agentName(agent) + ' · ' + (t?.title || 'Untitled thread')));
+    });
+    modal({ title: 'Agents', body: rows.length ? rows : 'No agents running', actions: [] });
+  }
+
+  function receive(msg) {
+    if (msg.type === 'activity') {
+      if (msg.state) states[msg.id] = msg.state;
+      else delete states[msg.id];
+      status();
+      return;
+    }
+    events = msg.events;
+    render();
+    const e = msg.event;
+    if (!e || localStorage.getItem('aw.notify') !== '1' || document.hasFocus()) return;
+    if (window.Notification?.permission === 'granted') {
+      const n = new Notification('Crossreview', { body: title(e), tag: e.id });
+      n.onclick = () => { window.focus(); jump(e); n.close(); };
+    }
+  }
+  async function load() {
+    ({ states, events } = await api('GET', '/api/inbox'));
+    render(); status();
+  }
+  $('#btn-inbox').onclick = show;
+  $('#agent-summary').onclick = agents;
+  return { receive, load, status, show };
+}

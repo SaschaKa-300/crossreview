@@ -1,5 +1,10 @@
 // Fixed strokes stay legible in the narrow pane controls and at fractional display scales.
 const paths = {
+  more: 'M4 12h1m6.5 0h1m6.5 0h1',
+  inbox: 'M3 13L6 4H18L21 13V20H3ZM3 13H8L10 16H14L16 13H21',
+  claude: 'M12 2V22M2 12H22M7 3L17 21M3 7L21 17M3 17L21 7M7 21L17 3',
+  codex: 'M4 7L10 12L4 17M12 17H20',
+  agy: 'M2 18C10 18 7 5 12 5S14 18 22 18',
   clock: 'M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12M12 7V12L16 14',
   sidebar: 'M3 5Q3 3 5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19ZM9 3V21',
   columns: 'M3 5Q3 3 5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19ZM9 3V21M15 3V21',

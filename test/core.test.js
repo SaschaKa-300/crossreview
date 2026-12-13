@@ -176,3 +176,40 @@ test('Windows session matching handles large metadata, path variants and competi
     else process.env.CODEX_HOME = old;
   }
 });
+
+test('inbox survives reload, recognizes split prompts and deduplicates reviews', async () => {
+  const { Activity } = await import('../server/activity.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-activity-'));
+  const file = path.join(root, 'inbox.json');
+  const thread = { root, repo: root, round: 1, title: 'Search', phase: 'implementing', reviewers: ['codex'] };
+  const make = () => new Activity(file, () => {}, { t: thread });
+  const a = make(), id = 't|codex';
+  a.signal(id, 'start');
+  a.signal(id, 'input', '\r', 0);
+  assert.equal(a.snapshot().states[id], 'working');
+  a.tick(6000);
+  assert.equal(a.snapshot().states[id], 'ready');
+  a.signal(id, 'output', '\x1b[34mDo you want to ');
+  a.signal(id, 'output', 'proceed?\x1b[0m');
+  a.signal(id, 'output', ' [y/n]');
+  assert.equal(a.events.length, 1);
+  assert.equal(a.events[0].kind, 'waiting');
+  a.read('all');
+  a.signal(id, 'input', '\r');
+  thread.phase = 'reviewing';
+  a.tick();
+  assert.equal(a.snapshot().states[id], 'reviewing');
+  const dir = path.join(root, '.workbench', 't');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'round-1-review-codex.md'), 'Done');
+  a.tick();
+  assert.equal(a.events[0].kind, 'reviewed');
+  const restored = make();
+  restored.signal(id, 'start');
+  restored.tick();
+  assert.equal(restored.events.length, 2);
+  assert.ok(restored.events[1].read);
+  restored.signal(id, 'stop');
+  restored.removeThread('t');
+  assert.equal(make().events.length, 0);
+});

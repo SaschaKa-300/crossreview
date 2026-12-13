@@ -8,8 +8,10 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { loadConfig, saveConfig, resolveRepos, expandHome, CONFIG_PATH, CONFIG_DIR, DEFAULT_PROMPTS, AGENT_PRESETS, activeAgents } from './config.js';
+import { Activity } from './activity.js';
 import { TerminalManager } from './pty.js';
 import { repoStatus, fileDiff, isInside } from './git.js';
+import { describe, expression } from './schedule-text.js';
 import { Scheduler, previewCron } from './scheduler.js';
 import { JobRunner } from './jobs.js';
 import { defaultShell, COMMIT_COMMAND, resolveCommand, clearResolveCache, candidatesFor, inheritedAgentVars, summarizeVars, loginWhich } from './env.js';
@@ -27,12 +29,13 @@ let threads = loadThreads();
 const PORT = Number(process.env.PORT || cfg.port || 4777);
 const HOST = '127.0.0.1';
 
-const terms = new TerminalManager();
 const clients = new Set();
 const broadcast = (msg) => {
   const s = JSON.stringify(msg);
   for (const c of clients) if (c.readyState === 1) c.send(s);
 };
+const activity = new Activity(path.join(CONFIG_DIR, 'inbox.json'), broadcast, threads);
+const terms = new TerminalManager((...args) => activity.signal(...args));
 const jobs = new JobRunner(broadcast);
 
 const repos = () => resolveRepos(cfg);
@@ -300,6 +303,23 @@ app.get('/api/repo-logo', (req, res) => {
 });
 
 // ---- Files
+app.get('/api/find', wrap(async (req, res) => {
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const ignore = new Set(['.git', 'node_modules', ...cfg.ignore || []]);
+  const dirs = wsOf(req).repos.filter((r) => r.exists).map((r) => r.path);
+  const files = [];
+  if (q) for (let i = 0; i < dirs.length && i < 5000 && !res.destroyed; i++) {
+    const entries = await fs.promises.readdir(dirs[i], { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+      if (ignore.has(e.name) || e.isSymbolicLink()) continue;
+      const full = path.join(dirs[i], e.name);
+      if (e.isDirectory()) dirs.push(full);
+      else if (e.isFile() && e.name.toLowerCase().includes(q)) files.push(full);
+      if (files.length >= 50) return res.json(files);
+    }
+  }
+  res.json(files);
+}));
 app.get('/api/tree', wrap(async (req, res) => {
   const dir = path.resolve(String(req.query.path || ''));
   if (!isAllowed(dir)) throw new Error('Path outside workspace');
@@ -430,6 +450,7 @@ app.delete('/api/threads/:id', wrap((req, res) => {
   const reviewDir = path.join(path.resolve(expandHome(t.root || cfg.workspaceRoot || '~')), '.workbench', t.taskId || t.id);
   if (/[\\/]\.workbench[\\/][\w-]+$/.test(reviewDir)) fs.rmSync(reviewDir, { recursive: true, force: true });
   fs.rmSync(attachDir(t.id), { recursive: true, force: true });
+  activity.removeThread(t.id);
   delete threads[t.id];
   saveThreads(threads);
   broadcast({ type: 'thread-deleted', id: t.id, repo: t.repo });
@@ -534,10 +555,21 @@ app.post('/api/loop/feedback', wrap(async (req, res) => {
 const scheduler = new Scheduler({
   file: path.join(CONFIG_DIR, 'schedules.json'), jobs, repos, agents: () => activeAgents(cfg),
   notify: () => broadcast({ type: 'schedules-changed' }),
+  failed: (run) => activity.add({ kind: run.status, run: run.id, title: run.name, repo: run.repo }),
+});
+app.get('/api/inbox', (req, res) => res.json(activity.snapshot()));
+app.post('/api/inbox/:id/read', wrap((req, res) => {
+  activity.read(req.params.id);
+  res.json({ ok: true });
+}));
+app.get('/api/schedules/next', (req, res) => {
+  const next = scheduler.data.schedules.filter((s) => s.enabled).sort((a, b) => a.nextAt - b.nextAt)[0];
+  res.json({ name: next?.name, nextAt: next?.nextAt });
 });
 app.get('/api/schedules', wrap((req, res) => res.json(scheduler.snapshot())));
 app.post('/api/schedules/preview', wrap((req, res) => {
-  res.json({ times: previewCron(req.body.cron, Date.now(), scheduler.zone) });
+  const cron = expression(String(req.body.cron || '').slice(0, 201));
+  res.json({ cron, times: previewCron(cron, Date.now(), scheduler.zone), description: describe(cron) });
 }));
 app.post('/api/schedules', wrap((req, res) => res.json(scheduler.saveSchedule(req.body))));
 app.put('/api/schedules/:id', wrap((req, res) => res.json(scheduler.saveSchedule(req.body, req.params.id))));
@@ -621,6 +653,7 @@ wss.on('connection', (ws) => {
         try {
           ensureAgent(ctx, agentId, { cols: msg.cols, rows: msg.rows });
         } catch (e) {
+          activity.signal(msg.id, 'exit', 1);
           ws.send(JSON.stringify({ type: 'exit', id: msg.id, error: e.message }));
           return;
         }
@@ -676,6 +709,7 @@ server.on('error', async (err) => {
 
 server.listen(PORT, HOST, () => {
   scheduler.start();
+  setInterval(() => activity.tick(), 1000).unref();
   setInterval(() => {
     try { scheduler.tick(); } catch (e) { console.error('Scheduler:', e.message); }
   }, 2000).unref();

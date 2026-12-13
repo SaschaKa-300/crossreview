@@ -1,7 +1,18 @@
 import { icon } from './icons.js';
 
 export function schedulePanel({ h, api, modal, toast, state }) {
-  let panel, data, page, request = 0;
+  let panel, data, page, selected, request = 0;
+  const upcoming = document.querySelector('#btn-schedules');
+  const durationText = (ms) => ms < 60000 ? (ms / 1000).toFixed(1) + 's' : Math.round(ms / 60000) + 'm';
+  const countdown = (at) => {
+    const m = Math.ceil((at - Date.now()) / 60000);
+    if (m <= 0) return 'Due now';
+    return 'in ' + (m < 60 ? m + 'm' : m < 1440 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : Math.floor(m / 1440) + 'd');
+  };
+  setInterval(() => {
+    if (!panel?.isConnected) return;
+    for (const el of panel.querySelectorAll('[data-due]')) el.textContent = countdown(Number(el.dataset.due));
+  }, 10000);
   const time = (ms, seconds = false) => new Date(ms).toLocaleString(undefined, {
     timeZone: data.zone, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
     ...(seconds && { second: '2-digit' }),
@@ -17,18 +28,32 @@ export function schedulePanel({ h, api, modal, toast, state }) {
   const url = (s) => '/api/schedules/' + s.id;
 
   async function refresh() {
+    api('GET', '/api/schedules/next').then(({ nextAt, name }) => {
+      const next = new Date(nextAt);
+      const label = nextAt ? 'Next ' + next.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Schedules';
+      upcoming.replaceChildren(icon('clock', 14), label);
+      upcoming.title = nextAt ? name + ' · ' + next.toLocaleString() : 'Schedules and execution history';
+    }).catch(() => {});
     if (!panel?.isConnected || !panel.closest('dialog')?.open || page === 'form') return;
     const seq = ++request;
     try {
       const current = await api('GET', '/api/schedules');
       if (request !== seq || !panel.isConnected || page === 'form') return;
       data = current;
+      if (page === 'new') return edit();
       render();
+      if (selected) {
+        const row = [...panel.querySelectorAll('details')].find((r) => r.dataset.id === selected);
+        if (row) { row.open = true; row.scrollIntoView({ block: 'center' }); }
+        else toast('Run no longer in history.');
+        selected = null;
+      }
     } catch (e) { toast(e.message, 'err'); }
   }
 
-  function show() {
-    page = 'list';
+  function show({ run, create } = {}) {
+    selected = run;
+    page = create ? 'new' : run ? 'history' : 'list';
     panel = h('div', { class: 'schedule-panel' }, note('Loading schedules…'));
     modal({ title: 'Schedules', body: panel, actions: [] });
     refresh();
@@ -44,8 +69,7 @@ export function schedulePanel({ h, api, modal, toast, state }) {
       h('div', { class: 'spacer' }),
       button([icon('plus'), 'New schedule'], () => edit(), { class: 'primary' }));
     panel.replaceChildren(tabs,
-      note(history ? `Last 100 runs · ${data.zone} · Select a run for details and output.`
-        : `${data.zone} · If a trigger is missed, Crossreview runs once at the first opportunity, then follows the cron expression again.`),
+      note(history ? `Last 100 runs · ${data.zone}` : data.zone),
       ...rows);
     if (!rows.length) panel.append(h('div', { class: 'schedule-empty' }, icon('clock', 30),
       h('strong', {}, history ? 'No executions yet' : 'Schedule a recurring task'),
@@ -53,12 +77,22 @@ export function schedulePanel({ h, api, modal, toast, state }) {
   }
 
   function scheduleRow(s) {
-    const last = data.history.find((run) => run.scheduleId === s.id);
+    const runs = data.history.filter((run) => run.scheduleId === s.id);
+    const last = runs[0];
+    const done = runs.filter((r) => r.status !== 'running');
+    const samples = done.filter((r) => r.ended).slice(0, 12).reverse();
+    const max = Math.max(1, ...samples.map((r) => r.ended - r.started));
+    const trend = h('span', { class: 'trend', title: 'Run duration · oldest to newest' },
+      samples.map((r) => h('i', { title: time(r.started) + ' · ' + durationText(r.ended - r.started),
+        class: r.status, style: { height: Math.max(3, 18 * (r.ended - r.started) / max) + 'px' } })));
     const busy = last?.status === 'running';
-    const next = !s.enabled ? 'Paused' : s.nextAt <= Date.now() ? 'Due now' : 'Next ' + time(s.nextAt);
+    const next = !s.enabled ? 'Paused' : 'Next ' + time(s.nextAt);
     const row = h('div', { class: 'schedule-row' },
       h('div', { class: 'schedule-line' }, h('strong', {}, s.name), h('code', {}, s.cron),
-        h('div', { class: 'spacer' }), h('span', { class: s.enabled ? 'st-A' : 'schedule-note' }, next)),
+        h('div', { class: 'spacer' }), h('span', { class: 'schedule-note' }, next),
+        s.enabled && h('span', { 'data-due': s.nextAt }, countdown(s.nextAt))),
+      h('div', { class: 'schedule-line' }, s.description, h('div', { class: 'spacer' }),
+        done.length > 0 && h('span', { class: 'schedule-note' }, Math.round(done.filter((r) => r.status === 'ok').length * 100 / done.length) + '% success · ' + done.length + (done.length === 1 ? ' run' : ' runs')), trend),
       note([nameOf(s.repo), s.agentId ? data.agents.find((a) => a.id === s.agentId)?.name || 'Agent unavailable' : 'Command',
         last && `Last run ${time(last.started)} · ${last.status}`].filter(Boolean).join(' · ')),
       h('div', { class: 'schedule-line' },
@@ -71,7 +105,7 @@ export function schedulePanel({ h, api, modal, toast, state }) {
           await api('PATCH', url(s), { enabled: !s.enabled });
           await refresh();
         }),
-        button('Edit', () => edit(s)), h('div', { class: 'spacer' }),
+        button('Edit', () => edit(s)), button('Duplicate', () => edit({ ...s, id: null, name: s.name + ' copy' })), h('div', { class: 'spacer' }),
         button('Delete', () => {
           row.replaceChildren(h('strong', {}, `Delete “${s.name}”?`),
             note('Execution history and any running job will be kept.'),
@@ -82,6 +116,10 @@ export function schedulePanel({ h, api, modal, toast, state }) {
   }
 
   function historyRow(run, open) {
+    const s = data.schedules.find((s) => s.id === run.scheduleId);
+    const retry = s && s.task === run.task && s.repo === run.repo && s.agentId === run.agentId &&
+      !data.history.some((r) => r.scheduleId === s.id && r.status === 'running') &&
+      ['failed', 'interrupted'].includes(run.status);
     const duration = run.ended ? `${((run.ended - run.started) / 1000).toFixed(1)} s` : null;
     const details = [
       run.scheduled && 'Scheduled ' + time(run.scheduled),
@@ -90,10 +128,11 @@ export function schedulePanel({ h, api, modal, toast, state }) {
     ].filter(Boolean);
     return h('details', { class: 'schedule-run', open, 'data-id': run.id },
       h('summary', {}, h('span', { class: 'jst ' + run.status }, run.status), '  ', run.name,
-        h('span', { class: 'run-time' }, `${run.trigger} · ${time(run.started, true)}`)),
+        h('span', { class: 'run-time' }, `${run.trigger === 'catch-up' ? 'Missed · caught up' : run.trigger} · ${time(run.started, true)}`)),
+      retry && button('Retry', async () => { await api('POST', url(s) + '/run', {}); await refresh(); }),
       note(details.join(' · ')), note(`${run.repo} · ${run.agentId || 'Command'} · ${run.cron}`),
       h('pre', {}, run.task), run.truncated && note('Showing the end of the output.'),
-      h('pre', {}, run.output || (run.status === 'running' ? 'Live output is available in Jobs.' : 'No output recorded.')));
+      h('pre', {}, run.output || (run.status === 'running' ? 'Open the terminal icon in the status bar for live output.' : 'No output recorded.')));
   }
 
   function edit(item = {}) {
@@ -116,19 +155,19 @@ export function schedulePanel({ h, api, modal, toast, state }) {
       task.placeholder = agent.value ? 'Review the latest changes and report any risks.' : 'git status --short';
     };
     agent.onchange();
-    const cron = h('input', { class: 'cron-input', required: true, value: item.cron || '', placeholder: '0 7 * * *', spellcheck: false });
+    const cron = h('input', { class: 'cron-input', required: true, value: item.cron || '', placeholder: 'Every weekday at 7 AM  or  0 7 * * 1-5', spellcheck: false });
     const preview = note('');
     let timer;
     function updatePreview() {
       clearTimeout(timer);
       const value = cron.value.trim();
       preview.classList.remove('st-D');
-      preview.textContent = value ? 'Checking…' : 'Example · 0 7 * * * runs daily at 07:00';
+      preview.textContent = value ? 'Checking…' : '';
       if (!value) return;
       timer = setTimeout(async () => {
         try {
-          const { times } = await api('POST', '/api/schedules/preview', { cron: value });
-          if (value === cron.value.trim()) preview.textContent = 'Next three · ' + times.map((t) => time(t)).join('  ·  ');
+          const { times, cron: parsed, description } = await api('POST', '/api/schedules/preview', { cron: value });
+          if (value === cron.value.trim()) preview.textContent = [parsed !== value && parsed, description, times.map((t) => time(t)).join(' · ')].filter(Boolean).join('  ·  ');
         } catch (e) {
           if (value === cron.value.trim()) { preview.textContent = e.message; preview.classList.add('st-D'); }
         }
@@ -140,8 +179,7 @@ export function schedulePanel({ h, api, modal, toast, state }) {
     const save = h('button', { class: 'primary', type: 'submit' }, item.id ? 'Save changes' : 'Create schedule');
     const form = h('form', { class: 'schedule-form' },
       h('div', { class: 'schedule-pair' }, field('Name', name), field('Repository', repo)),
-      field('Run', agent), taskField, field(`Cron expression · ${data.zone}`, cron),
-      note('Minute   ·   Hour   ·   Day of month   ·   Month   ·   Day of week'), preview,
+      field('Run', agent), taskField, field(`Schedule or cron · ${data.zone}`, cron), preview,
       note('Runs unattended while the server is running. Missed times combine into one run on wake or restart. Commands and output are saved locally.'),
       h('div', { class: 'schedule-line' }, h('div', { class: 'spacer' }), button('Cancel', back, { type: 'button' }), save));
     form.onsubmit = async (e) => {

@@ -104,3 +104,16 @@ test('agent prompts are passed separately and never used as shell commands', () 
   assert.match(calls[0].command, /exec --model example -/);
   assert.doesNotMatch(calls[0].command, /Review the latest/);
 });
+
+test('plain schedules convert to five fields and reject ambiguous times', () => {
+  const { task, scheduler } = setup();
+  const schedule = (cron) => scheduler.saveSchedule({ ...task, cron }).cron;
+  assert.equal(schedule('Every weekday at 7 AM'), '0 7 * * 1-5');
+  assert.equal(schedule('Every day at 12:45 am'), '45 0 * * *');
+  assert.equal(schedule('Fridays at 4:30 PM'), '30 16 * * 5');
+  assert.equal(schedule('Every 15 minutes'), '*/15 * * * *');
+  assert.equal(schedule('Every 4 hours'), '0 */4 * * *');
+  for (const invalid of ['Every day at 13 PM', 'Every 0 hours', 'Every weekday', 'Daily at 24:60']) {
+    assert.throws(() => schedule(invalid));
+  }
+});

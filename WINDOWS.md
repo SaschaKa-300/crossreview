@@ -54,19 +54,19 @@ Git must be on your PATH for the Changes list, diffs and commits.
 
 ## Working on a laptop
 
-Choose **Focus** to give one terminal the full workspace. Select another agent above the terminal or use
+Double-click a pane header or choose **Focus** in the layout menu to give one terminal the full workspace. Select another agent above the terminal or use
 `Alt+1` through `Alt+9`. In a narrow window, these agent tabs appear automatically. Hide the sidebar or widen
 the window to see more columns. The Windows terminal font defaults to 14 px and changes immediately after saving.
 
-Use the paperclip to attach files, or paste a screenshot with `Ctrl+V`. The terminal icon in each pane replaces
-the agent with PowerShell. Use **Restart** to return to the agent. If the CLI is missing or exits, the pane
+Use the paperclip to attach files, or paste a screenshot with `Ctrl+V`. Open the pane menu and choose
+**Replace with shell** for PowerShell. Use **Restart agent** to return to the agent. If the CLI is missing or exits, the pane
 shows recovery actions and Crossreview won’t send review prompts to that shell.
 
 ## Scheduled jobs
 
-Open **Schedules** in the bottom bar. Use any [five-field cron expression](README.md#schedules-and-execution-history)
+Click the clock in the bottom bar. Use any [five-field cron expression](README.md#schedules-and-execution-history)
 with a PowerShell command or a supported agent prompt. Check the preview and use **Run now** to test it.
-For npm commands you can use `npm.cmd test`. **Jobs** shows live output and **Execution history** keeps results.
+For npm commands you can use `npm.cmd test`. The terminal icon shows live output and **Execution history** keeps results.
 
 Leave the Crossreview console running. After sleep it picks up missed work on wake. If the console was closed,
 it catches up the next time you start Crossreview. The browser can stay closed. To start the portable app
@@ -77,6 +77,8 @@ folder (`Win+R`, then `shell:startup`). Update the shortcut if you move the port
 
 | Keys | Action |
 | --- | --- |
+| `Ctrl+K` | Search commands, files and threads |
+| `Ctrl++`, `Ctrl+-`, `Ctrl+0` | Zoom or reset the active terminal |
 | `Ctrl+Shift+R` | Request review |
 | `Ctrl+Shift+F` | Send reviews to the dev |
 | `Ctrl+Shift+O` | Switch repo |

@@ -121,12 +121,25 @@ test('chat, auto-name, diff and commit with a fake agent', { timeout: 120000 }, 
     await api('POST', '/api/jobs', { repo: r.path, kind: 'commit', message: 'Fix "login" bug & add test' });
     await until(() => git('log', '-1', '--format=%s') === 'Fix "login" bug & add test', 30000, 'commit');
 
+    const found = await api('GET', `/api/find?t=${thread.id}&q=login.test`);
+    assert.deepEqual(found, [path.join(repo, 'login.test.js')]);
+    const preview = await api('POST', '/api/schedules/preview', { cron: 'Every weekday at 7 AM' });
+    assert.equal(preview.cron, '0 7 * * 1-5');
+    assert.equal(preview.times.length, 3);
     const schedule = await api('POST', '/api/schedules', { name: 'Branch', repo: r.path, cron: '12 5 * * 2', task: 'git rev-parse --abbrev-ref HEAD' });
     const run = await api('POST', `/api/schedules/${schedule.id}/run`, {});
     const result = await until(async () => (await api('GET', '/api/schedules')).history.find((h) => h.id === run.id && h.status !== 'running'), 20000, 'scheduled command');
     assert.equal(result.status, 'ok', result.output);
     assert.ok(result.output.includes(git('rev-parse', '--abbrev-ref', 'HEAD')));
     await api('DELETE', `/api/schedules/${schedule.id}`);
+
+    const bad = await api('POST', '/api/schedules', { name: 'Failure', repo: r.path, cron: 'Every Friday at 7 AM', task: 'exit 1' });
+    const failed = await api('POST', `/api/schedules/${bad.id}/run`, {});
+    const alert = await until(async () => (await api('GET', '/api/inbox')).events.find((e) => e.run === failed.id), 20000, 'failure in inbox');
+    assert.equal(alert.kind, 'failed');
+    await api('POST', `/api/inbox/${alert.id}/read`, {});
+    assert.ok((await api('GET', '/api/inbox')).events.find((e) => e.id === alert.id).read);
+    await api('DELETE', `/api/schedules/${bad.id}`);
 
     // An explicit plain shell must never receive review text as executable input.
     await api('POST', '/api/terminal/restart', { id, shellOnly: true });

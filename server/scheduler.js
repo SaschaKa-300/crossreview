@@ -1,3 +1,4 @@
+import { describe, expression } from './schedule-text.js';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { CronExpressionParser } from 'cron-parser';
@@ -34,8 +35,8 @@ function required(text, label, max) {
 }
 
 export class Scheduler {
-  constructor({ file, jobs, repos, agents, notify = () => {}, clock = Date.now, zone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
-    Object.assign(this, { file, jobs, repos, agents, notify, clock, zone });
+  constructor({ file, jobs, repos, agents, notify = () => {}, failed = () => {}, clock = Date.now, zone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
+    Object.assign(this, { file, jobs, repos, agents, notify, failed, clock, zone });
     this.data = { schedules: [], history: [] };
   }
 
@@ -46,7 +47,10 @@ export class Scheduler {
       if (!Array.isArray(data.schedules) || !Array.isArray(data.history)) throw new Error('Invalid schedule data');
       this.data = data;
       for (const run of data.history) {
-        if (run.status === 'running') run.status = 'interrupted';
+        if (run.status === 'running') {
+          run.status = 'interrupted';
+          this.failed(run);
+        }
       }
       this.save(data);
     }
@@ -63,7 +67,8 @@ export class Scheduler {
 
   snapshot() {
     const agents = this.agents().filter(agentCommand).map(({ id, name }) => ({ id, name }));
-    return { ...this.data, agents, zone: this.zone };
+    const schedules = this.data.schedules.map((s) => ({ ...s, description: describe(s.cron) }));
+    return { ...this.data, schedules, agents, zone: this.zone };
   }
 
   get(id) {
@@ -75,7 +80,7 @@ export class Scheduler {
   saveSchedule(fields, id) {
     const old = id ? this.get(id) : null;
     const name = required(fields.name, 'schedule name', 100);
-    const cron = required(fields.cron, 'cron expression', 200);
+    const cron = expression(required(fields.cron, 'cron expression', 200));
     const task = required(fields.task, 'command or prompt', 16000);
     const repo = this.repos().find((r) => r.path === fields.repo && r.exists);
     if (!repo) throw new Error('Choose an available repository.');
@@ -137,6 +142,7 @@ export class Scheduler {
 
     const finish = ({ status, exitCode, output }) => {
       Object.assign(run, { status, exitCode, output: output.slice(-32768), truncated: output.length > 32768, ended: this.clock() });
+      if (status === 'failed') this.failed(run);
       try { this.save(this.data); } catch (e) { console.error('Cannot save execution history:', e.message); }
     };
     try {
