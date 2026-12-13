@@ -23,6 +23,7 @@ import { usageFor, kindOf, claudeLaunchExtras } from './usage.js';
 import { pickFolders } from './picker.js';
 import { nameThread } from './naming.js';
 import { resumeCommand, paneSessionFile, scanCodexSessions, noteAgentUse, lastThreadFor } from './sessions.js';
+import { decodeTranscript, replaySizes } from './transcript.js';
 import { hibernate } from './hibernate.js';
 import { History, stripAnsi } from './history.js';
 import { newThread, buildReviewPrompts, buildFeedbackPrompt, reviewStatus } from './loop.js';
@@ -100,6 +101,11 @@ function launchSpec(agent, ws, shellOnly = false, expected) {
   if (cfg.resumeSessions !== false) Object.assign(spec, resumeCommand(agent, tid, {
     threadId: ws.key, lastThread: lastThreadFor(agent.id), expected,
   }));
+  // Keep the interactive Codex UI in normal scrollback. Leave custom
+  // subcommands and wrappers alone.
+  if (kindOf(agent.command) === 'codex' && !splitCommand(agent.command).rest.trim() && cfg.codexInline !== false) {
+    spec.command += ' --no-alt-screen';
+  }
   if (kindOf(agent.command) === 'claude') {
     spec.env.AW_PANE_SESSION_FILE = paneSessionFile(tid);
     if (cfg.trackUsage !== false) {
@@ -224,6 +230,7 @@ app.get('/api/state', wrap(async (req, res) => {
     home: os.homedir(),
     sep: path.sep,
     platform: process.platform,
+    windowsBuild: process.platform === 'win32' ? Number(os.release().split('.')[2]) : undefined,
     shell: defaultShell(),
     configPath: CONFIG_PATH,
     defaultPrompts: DEFAULT_PROMPTS,
@@ -493,6 +500,16 @@ app.delete('/api/threads/:id', wrap((req, res) => {
 }));
 
 // ---- Terminals
+app.get('/api/terminal/output', wrap(async (req, res) => {
+  const thread = wsOf(req).thread;
+  const agent = agentById(req.query.agent);
+  if (!agent) throw new Error('Unknown agent');
+  const term = terms.terms.get(`${thread.id}|${agent.id}`);
+  res.set('Cache-Control', 'no-store');
+  if (term) return res.json({ data: term.buffer, sizes: replaySizes(term) });
+  res.json(decodeTranscript(await fs.promises.readFile(transcriptPath(thread.id, agent.id), 'utf8')));
+}));
+
 app.post('/api/terminal/stop', wrap((req, res) => {
   const id = String(req.body.id);
   if (!terms.terms.has(id)) throw new Error('Terminal is already stopped');
@@ -725,18 +742,18 @@ async function attach(ws, msg) {
   (ws.pending ||= new Map()).set(msg.id, msg);
   let snapshot;
   if (!terms.terms.has(msg.id)) {
-    try { snapshot = await fs.promises.readFile(transcriptPath(key, agentId), 'utf8'); }
+    try { snapshot = decodeTranscript(await fs.promises.readFile(transcriptPath(key, agentId), 'utf8')); }
     catch (e) { if (e.code !== 'ENOENT') throw e; }
     if (ws.readyState !== 1 || ws.pending.get(msg.id) !== msg || ctx.thread.archived ||
         !threads.get(key) || agentById(agentId)?.enabled === false || !agentById(agentId)) return;
-    if (snapshot) ws.send(JSON.stringify({ type: 'snapshot', id: msg.id, data: snapshot }));
+    if (snapshot?.data) ws.send(JSON.stringify({ type: 'snapshot', id: msg.id, ...snapshot }));
   }
   ws.pending.delete(msg.id);
   const asleep = !!ctx.thread.sleeping?.[agentId];
   const defer = stopped.has(msg.id) || ctx.thread.phase === 'complete' ||
     (cfg.startOnDemand && agentId !== ctx.thread.dev && !asleep);
   if (!msg.start && defer && !terms.terms.has(msg.id)) {
-    ws.send(JSON.stringify({ type: 'stopped', id: msg.id, history: !!snapshot, asleep }));
+    ws.send(JSON.stringify({ type: 'stopped', id: msg.id, history: !!snapshot?.data, asleep }));
     return;
   }
   stopped.delete(msg.id);

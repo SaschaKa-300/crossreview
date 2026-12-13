@@ -1,3 +1,4 @@
+import { bindTerminal, linesOf } from './terminal-view.js';
 import { currentReview, markedReview, finalReply } from './review-text.js';
 import DOMPurify from '/vendor/dompurify/purify.es.mjs';
 import { workspace } from './layout.js';
@@ -83,7 +84,7 @@ const S = {
   sock: null,
 };
 const schedules = schedulePanel({ h, api, modal, toast, state: S });
-const layout = workspace({ $, h, S, setActive, restartPane, stopPane, toast, sendFrom: (id) => guarded(() => sendFeedback({ only: id, forcePreview: true })) });
+const layout = workspace({ $, h, S, setActive, restartPane, stopPane, toast, readOutput, sendFrom: (id) => guarded(() => sendFeedback({ only: id, forcePreview: true })) });
 const inbox = attention({ $, h, S, api, modal, toast, selectThread, setActive, agentName, schedules, basename });
 const termId = (agentId) => `${S.thread}|${agentId}`;
 const paneFor = (tid) => {
@@ -134,8 +135,7 @@ function connect() {
           pane.term.options.disableStdin = true;
           pane.el.classList.remove('missing');
           pane.notice.classList.add('hidden');
-          pane.term.reset();
-          pane.term.write(msg.data);
+          pane.replay(msg);
         }
         break;
       case 'stopped':
@@ -165,14 +165,9 @@ function connect() {
           $('.cwd', pane.el).title = msg.cwd;
           renderRoles();
           pane.reply = null;
-          if (!msg.append) pane.term.reset();
-          pane.term.options.disableStdin = false;
-          pane.marker = null;
-          if (msg.markOffset != null) {
-            pane.term.write(msg.data.slice(0, msg.markOffset), () => { pane.marker = pane.term.registerMarker(0); });
-            pane.term.write(msg.data.slice(msg.markOffset));
-          } else pane.term.write(msg.data);
-          if (S.loop?.phase === 'reviewing') pane.term.write('', checkReplies);
+          pane.replay(msg, () => {
+            if (S.loop?.phase === 'reviewing') pane.term.write('', checkReplies);
+          });
           if (msg.exited) showExit(pane, msg);
         }
         break;
@@ -180,12 +175,12 @@ function connect() {
         // Queued behind earlier output, so the marker lands exactly where the prompt was pasted.
         if (pane) {
           pane.reply = null;
-          pane.term.write('', () => { pane.marker?.dispose(); pane.marker = pane.term.registerMarker(0); });
+          pane.afterReplay(() => pane.term.write('', () => { pane.marker?.dispose(); pane.marker = pane.term.registerMarker(0); }));
         }
         break;
       case 'output':
         if (pane) {
-          pane.term.write(msg.data);
+          pane.afterReplay(() => pane.term.write(msg.data));
           if (S.loop?.phase === 'reviewing' && S.loop.reviewers.includes(pane.agent.id)) checkReplies();
         }
         break;
@@ -254,7 +249,7 @@ function showExit(pane, msg) {
 
 function buildPanes() {
   const wrap = $('#panes');
-  for (const p of Object.values(S.panes)) { p.observer.disconnect(); p.term.dispose(); }
+  for (const p of Object.values(S.panes)) { p.remember(); p.disposed = true; p.observer.disconnect(); p.term.dispose(); }
   S.panes = {};
   wrap.replaceChildren();
   if (!S.agents.some((a) => a.id === S.activeId)) S.activeId = S.agents[0]?.id;
@@ -294,6 +289,8 @@ function buildPanes() {
       fontSize: Number(localStorage.getItem('aw.fontSize')) || (S.windows ? 14 : 12.5),
       cursorBlink: true,
       scrollback: 10000,
+      reflowCursorLine: true,
+      ...(S.windowsBuild ? { windowsPty: { backend: 'conpty', buildNumber: S.windowsBuild } } : {}),
       allowProposedApi: true,
       macOptionIsMeta: true,
       theme: {
@@ -330,11 +327,15 @@ function buildPanes() {
       });
     }
     const id = termId(agent.id);
-    term.onData((data) => send({ type: 'input', id, data }));
-    term.onResize(({ cols, rows }) => send({ type: 'resize', id, cols, rows }));
+    term.onData((data) => { if (!pane.replaying && !pane.stopped) send({ type: 'input', id, data }); });
+    term.onResize((size) => { if (pane.attached && !pane.replaying) pane.resize(size); });
     term.textarea?.addEventListener('focus', () => setActive(agent.id, false));
     const pane = { term, fit, el, notice, agent, marker: null };
     S.panes[agent.id] = pane;
+    pane.resize = ({ cols, rows }) => send({ type: 'resize', id, cols, rows });
+    const jump = h('button', { class: 'jump-latest', title: 'Jump to latest (Shift+End)', 'aria-label': 'Jump to latest', hidden: true }, icon('down', 16));
+    body.append(jump);
+    bindTerminal(pane, id, body, jump, () => readOutput(agent.id));
 
     pane.observer = new ResizeObserver(debounce(() => {
       reportVisible();
@@ -365,12 +366,13 @@ function buildPanes() {
       e.stopPropagation();
       attachFiles(agent.id, files);
     }, true);
-    if (S.sock?.readyState === 1) attachPane(agent.id);
   }
   layout.init();
   inbox.status();
   setActive(S.activeId, false);
   renderRoles();
+  // Measure only after all siblings, splitters and saved sizes are in place.
+  if (S.sock?.readyState === 1) for (const id of Object.keys(S.panes)) attachPane(id);
 }
 
 const reportVisible = debounce(() => {
@@ -383,7 +385,9 @@ function attachPane(id, start = false) {
   const p = S.panes[id];
   if (!p) return;
   if (p.el.clientWidth) { try { p.fit.fit(); } catch {} }
-  send({ type: 'attach', start, id: termId(id), cols: p.term.cols, rows: p.term.rows });
+  p.attached = true;
+  const visible = p.el.clientWidth && !p.el.classList.contains('folded');
+  send({ type: 'attach', start, id: termId(id), ...(visible && { cols: p.term.cols, rows: p.term.rows }) });
 }
 
 function stopPane(id) {
@@ -479,17 +483,47 @@ function grabTerminalText(id) {
   if (!p) return '';
   const buf = p.term.buffer.active;
   const start = p.marker && !p.marker.isDisposed && buf.type === 'normal' ? p.marker.line : Math.max(0, buf.length - 300);
-  const lines = [];
-  for (let i = start; i < buf.length; i++) {
-    const line = buf.getLine(i);
-    if (!line) continue;
-    const wrapped = buf.getLine(i + 1)?.isWrapped;
-    const text = line.translateToString(!wrapped);
-    // Soft-wrapped rows belong to the previous line.
-    if (line.isWrapped && lines.length) lines[lines.length - 1] += text;
-    else lines.push(text);
-  }
-  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return linesOf(buf, start).replace(/\n{3,}/g, '\n\n').trim();
+}
+
+async function readOutput(id) {
+  const p = S.panes[id];
+  if (!p) return;
+  const b = p.term.buffer;
+  const text = [linesOf(b.normal), b.active.type === 'alternate' ? linesOf(b.active) : ''].filter(Boolean).join('\n\n');
+  const node = h('div', { class: 'output-reader' }, text);
+  openViewer(agentName(id), node);
+  const body = $('#viewer-body');
+  body.scrollTop = body.scrollHeight;
+  body.tabIndex = 0;
+  body.focus();
+  if (b.active.type === 'normal' && b.normal.baseY) return;
+  // A full-screen app can discard every row as it scrolls. Reconstruct the
+  // retained PTY stream only when requested, without touching the live CLI.
+  let reader;
+  try {
+    const { data, sizes } = await api('GET', '/api/terminal/output?agent=' + encodeURIComponent(id));
+    if (!node.isConnected || p.disposed) return;
+    reader = new Terminal({ allowProposedApi: true, cols: p.term.cols, rows: p.term.rows,
+      scrollback: 10000, reflowCursorLine: true, scrollOnEraseInDisplay: true, disableStdin: true });
+    const skipAlternate = (params) => params.some((v) => [47, 1047, 1049].includes(v));
+    for (const final of ['h', 'l']) reader.parser.registerCsiHandler({ prefix: '?', final }, skipAlternate);
+    reader.parser.registerCsiHandler({ final: 'J' }, ([mode]) => mode === 3);
+    let offset = 0;
+    for (const [end, cols, rows] of sizes) {
+      if (end > offset) await new Promise((resolve) => reader.write(data.slice(offset, end), resolve));
+      if (cols >= 2 && cols <= 1000 && rows > 0 && rows <= 500) reader.resize(cols, rows);
+      offset = end;
+    }
+    await new Promise((resolve) => reader.write(data.slice(offset), resolve));
+    const history = linesOf(reader.buffer.normal);
+    if (node.isConnected && !p.disposed && history.length > text.length) {
+      const bottom = body.scrollHeight - body.scrollTop;
+      node.textContent = history;
+      body.scrollTop = body.scrollHeight - bottom;
+    }
+  } catch { /* The visible screen remains readable if the session has ended. */ }
+  finally { reader?.dispose(); }
 }
 
 // ---------------------------------------------------------------- file tree
@@ -1410,6 +1444,7 @@ async function reloadState({ rebuild = false } = {}) {
   S.home = st.home;
   S.sep = st.sep;
   S.windows = st.platform === 'win32';
+  S.windowsBuild = st.windowsBuild;
   const shell = basename(st.shell).replace(/\.exe$/i, '');
   $('#shell-name').textContent = ({ pwsh: 'PowerShell 7', powershell: 'Windows PowerShell' })[shell] || shell;
   $('#shell-name').title = st.shell;

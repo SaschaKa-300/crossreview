@@ -1,3 +1,4 @@
+import { decodeTranscript, encodeTranscript, recordSize, replaySizes } from './transcript.js';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -29,7 +30,7 @@ export class TerminalManager {
     if (!t.transcript || !t.dirty || t.writing) return;
     t.writing = true;
     const total = t.total;
-    const data = t.buffer;
+    const data = encodeTranscript(t);
     const file = t.transcript + '.' + t.proc.pid + '.tmp';
     try {
       await fs.promises.mkdir(path.dirname(file), { recursive: true });
@@ -61,7 +62,7 @@ export class TerminalManager {
 
   async transcript(id, file) {
     const t = this.terms.get(id);
-    return t ? t.buffer : fs.promises.readFile(file, 'utf8');
+    return t ? t.buffer : decodeTranscript(await fs.promises.readFile(file, 'utf8')).data;
   }
 
   shell() {
@@ -82,9 +83,13 @@ export class TerminalManager {
 
   start(id, { command, cwd, cols = 100, rows = 30, name, transcript, env: extraEnv = {}, originalCommand, resumed, snapshot }) {
     this.kill(id);
-    let previous = '', boundary = '';
+    let previous = '', sizes = [], boundary = '';
     if (transcript) {
-      try { previous = snapshot ?? fs.readFileSync(transcript, 'utf8'); } catch {}
+      try {
+        const saved = snapshot ?? decodeTranscript(fs.readFileSync(transcript, 'utf8'));
+        previous = saved.data;
+        sizes = saved.sizes;
+      } catch (e) { if (e.code !== 'ENOENT') throw e; }
       // Leave any full-screen mode, push the old screen into scrollback, then mark the restart,
       // so the new session draws on a clean screen while the old output stays scrollable.
       if (previous) boundary = `\x1b[?1049l\x1b[0m${'\r\n'.repeat(rows)}\x1b[90m──── session restarted ${new Date().toLocaleString()} ────\x1b[0m\r\n`;
@@ -96,7 +101,8 @@ export class TerminalManager {
     const args = terminalArgs(command ? agentLaunchScript(command, name || id) : '');
     const env = cleanEnv(extraEnv);
     const proc = pty.spawn(shell, args, { name: 'xterm-256color', cols, rows, cwd: dir, env });
-    const term = { id, proc, originalCommand, resumed, startedAt: Date.now(), scrollback: previous, get buffer() { return this.scrollback.slice(-SCROLLBACK_BYTES); }, pending: '', total: previous.length, transcript, dirty: false, mark: null, clients: new Set(), cols, rows, cwd: dir, command, exited: false, lastOutput: Date.now() };
+    const term = { id, proc, sizes, originalCommand, resumed, startedAt: Date.now(), scrollback: previous, get buffer() { return this.scrollback.slice(-SCROLLBACK_BYTES); }, pending: '', total: previous.length, transcript, dirty: false, mark: null, clients: new Set(), cols, rows, cwd: dir, command, exited: false, lastOutput: Date.now() };
+    recordSize(term);
     proc.onData((data) => {
       if (this.terms.get(id) !== term) return;
       this.signal(id, 'output', data);
@@ -141,8 +147,8 @@ export class TerminalManager {
     const start = t.total - t.buffer.length;
     const markOffset = t.mark != null && t.mark >= start ? t.mark - start : null;
     const buffer = t.buffer;
-    const append = !!snapshot && buffer.startsWith(snapshot);
-    ws.send(JSON.stringify({ type: 'replay', id, append, data: append ? buffer.slice(snapshot.length) : buffer, exited: t.exited, exitCode: t.exitCode, shellOnly: !t.command, cwd: t.cwd, markOffset }));
+    const append = !!snapshot?.data && buffer.startsWith(snapshot.data);
+    ws.send(JSON.stringify({ type: 'replay', id, append, sizes: append ? [] : replaySizes(t), data: append ? buffer.slice(snapshot.data.length) : buffer, exited: t.exited, exitCode: t.exitCode, shellOnly: !t.command, cwd: t.cwd, markOffset }));
   }
 
   detach(ws) {
@@ -187,9 +193,10 @@ export class TerminalManager {
     const t = this.terms.get(id);
     if (!t || t.exited || !cols || !rows) return;
     if (t.cols === cols && t.rows === rows) return;
+    try { t.proc.resize(cols, rows); } catch { return; }
     t.cols = cols;
     t.rows = rows;
-    try { t.proc.resize(cols, rows); } catch {}
+    recordSize(t);
   }
 
   kill(id, requireSave = false) {
@@ -198,7 +205,7 @@ export class TerminalManager {
     if (t.dirty && t.transcript) {
       try {
         fs.mkdirSync(path.dirname(t.transcript), { recursive: true });
-        fs.writeFileSync(t.transcript, t.buffer);
+        fs.writeFileSync(t.transcript, encodeTranscript(t));
         this.saved(id, true);
       } catch { if (requireSave) return false; }
     }

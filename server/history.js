@@ -1,3 +1,4 @@
+import { decodeTranscript } from './transcript.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
@@ -36,7 +37,7 @@ export async function searchText(t, home, agents, live = {}) {
   } catch { /* No file-based reviews. */ }
   for (const id of agents) {
     const file = path.join(home, 'transcripts', `${t.id.replace(/[^\w-]/g, '_')}--${id}.log`);
-    try { parts.push(stripAnsi(live[id] ?? await fs.promises.readFile(file, 'utf8'))); } catch {}
+    try { parts.push(stripAnsi(live[id] ?? decodeTranscript(await fs.promises.readFile(file, 'utf8')).data)); } catch {}
   }
   return parts.join('\n');
 }

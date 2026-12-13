@@ -17,6 +17,12 @@ Crossreview and its agents. Double-clicking the start file again while it's runn
 The zip has its own Node.js, so you don't need to install Node, npm or any build tools. Nothing is installed in
 Windows. Your settings live in `%USERPROFILE%\.crossreview`, so a newer zip keeps them.
 
+## Reading long replies
+
+Use the wheel over the terminal or `Shift+Page Up` and `Shift+Page Down`. Click the down arrow or press
+`Shift+End` to jump back. Choose **Read output** in the pane menu for a wider view. Crossreview records
+terminal sizes with new output so it can replay wrapped lines after switching threads.
+
 ## Keeping memory use down
 
 New threads start only the developer by default. Click **Start reviewers** when you need them.

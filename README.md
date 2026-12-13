@@ -130,6 +130,16 @@ before it goes out.
 Search for **Keyboard shortcuts** in the command palette. On Windows and Linux, use `Ctrl+Shift` for `⌃⇧`,
 `Alt` for `⌥` and `Ctrl+Enter` to confirm a dialog.
 
+## Reading terminal output
+
+Scroll up in a pane to read earlier output. Use `Shift+Page Up` and `Shift+Page Down` to move by a screen.
+Click the down arrow or press `Shift+End` to return to the latest output. The pane menu’s **Read output**
+opens a wider, selectable copy. Full-screen applications can replace earlier text, so recovery is limited
+to what remains in the terminal and its saved output.
+
+Crossreview launches the plain `codex` command with `--no-alt-screen` for native scrollback. Custom command
+arguments are left alone. Set `"codexInline": false` in the raw configuration to opt out.
+
 ## Memory and history
 
 New threads start only the developer by default. Change this in **Settings**. Crossreview keeps up to two eligible

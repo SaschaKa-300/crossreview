@@ -185,8 +185,11 @@ body.tinted #topbar { background: linear-gradient(100deg, color-mix(in srgb, var
 .role:empty { display: none; }
 .pane button.ghost { padding: 5px; }
 /* FitAddon measures this element's entire box. Keep the gutters outside its grid. */
-.pane-body { flex: 1; min-height: 0; margin: 8px 1px 4px 8px; }
+.pane-body { position: relative; flex: 1; min-height: 0; margin: 8px 1px 4px 8px; }
 .pane-body .xterm { height: 100%; }
+.jump-latest { position: absolute; right: 20px; bottom: 10px; z-index: 6; width: 30px; height: 30px; padding: 0; border-radius: 50%; box-shadow: 0 2px 8px #0005; }
+.jump-latest[hidden] { display: none; }
+.output-reader { padding: 18px; font: 14px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
 .pane-foot { gap: 4px; padding: 1px 8px 1px 5px; color: var(--muted); border-top: 1px solid #ffffff0f; }
 .cwd { font: 11px var(--mono); text-overflow: ellipsis; overflow: hidden; }
 .pane-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; padding: 10px; background: var(--bg2); font-size: 12px; overflow: auto; text-align: center; }

@@ -188,7 +188,14 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     assert.equal((await api('GET', `/api/threads/${thread.id}`)).round, 2);
 
     // Stopped panes replay their transcript without spawning a new process.
+    sock.send(JSON.stringify({ type: 'resize', id: checker, cols: 77, rows: 28 }));
+    const historyUrl = `/api/terminal/output?t=${thread.id}&agent=check`;
+    await until(async () => (await api('GET', historyUrl)).sizes.at(-1)?.[1] === 77, 5000, 'resized terminal');
     await api('POST', '/api/terminal/stop', { id: checker });
+    const recorded = await api('GET', historyUrl);
+    assert.deepEqual(recorded.sizes[0], [0, 120, 30]);
+    assert.deepEqual(recorded.sizes.at(-1).slice(1), [77, 28]);
+    assert.ok(recorded.data.includes('Last paragraph.'));
     sock.send(JSON.stringify({ type: 'attach', id: checker, cols: 120, rows: 30 }));
     await until(() => snapshot.includes('Last paragraph.'), 5000, 'read-only transcript');
     assert.ok(!(await api('GET', '/api/state')).terminals.some((term) => term.id === checker));

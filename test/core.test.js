@@ -423,3 +423,34 @@ test('hibernation requires a known CLI and a terminal event newer than the promp
   t.command = t.originalCommand = agent.command = 'agy';
   assert.equal(await sleepKey(t, cfg), undefined);
 });
+
+test('terminal transcripts preserve grid boundaries across restarts and scrollback trimming', async () => {
+  const { recordSize, replaySizes, encodeTranscript, decodeTranscript } = await import('../server/transcript.js');
+  const t = { total: 0, sizes: [], cols: 120, rows: 35, buffer: '' };
+  recordSize(t);
+  t.buffer = 'output 🧪';
+  t.total = t.buffer.length;
+  t.cols = 80;
+  recordSize(t);
+  t.cols = 70;
+  recordSize(t); // two resizes without intervening output
+  const mark = t.total;
+  t.buffer += '\r\nnext';
+  t.total = t.buffer.length;
+  const saved = decodeTranscript(encodeTranscript(t));
+  assert.deepEqual(saved.sizes, [[0, 120, 35], [mark, 70, 35]]);
+  assert.equal(saved.data, t.buffer);
+  assert.deepEqual(decodeTranscript(t.buffer), { data: t.buffer, sizes: [] });
+  t.buffer = t.buffer.slice(2);
+  assert.deepEqual(replaySizes(t), [[0, 120, 35], [mark - 2, 70, 35]]);
+  t.buffer = 'next';
+  assert.deepEqual(replaySizes(t), [[0, 70, 35]]);
+});
+
+test('read output joins wrapped rows with spaces while preserving hard line breaks', async () => {
+  const { linesOf } = await import('../public/terminal-view.js');
+  const rows = ['one  ', 'two  ', '     ', 'three'];
+  const b = { length: rows.length, getLine: (i) => i >= rows.length ? undefined :
+    { isWrapped: i === 1, translateToString: (trim) => trim ? rows[i].trimEnd() : rows[i] } };
+  assert.equal(linesOf(b), 'one  two\n\nthree');
+});
