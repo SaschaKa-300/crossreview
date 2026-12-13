@@ -1,3 +1,5 @@
+import { schedulePanel } from './schedules.js';
+import { icon } from './icons.js';
 import { Terminal } from '/vendor/xterm/lib/xterm.mjs';
 import { FitAddon } from '/vendor/addon-fit/lib/addon-fit.mjs';
 import { WebLinksAddon } from '/vendor/addon-web-links/lib/addon-web-links.mjs';
@@ -40,7 +42,8 @@ async function api(method, url, body) {
 }
 function toast(msg, kind = '') {
   const t = h('div', { class: `toast ${kind}` }, msg);
-  $('#toasts').append(t);
+  const target = $('#modal').open && kind !== 'ok' ? $('#modal .modal-card') : $('#toasts');
+  target.append(t);
   setTimeout(() => t.remove(), kind === 'err' ? 7000 : 3500);
 }
 // Paths come from the server in the OS's own form (backslashes on Windows).
@@ -75,6 +78,7 @@ const S = {
   panes: {}, // id -> { term, fit, el, marker }
   sock: null,
 };
+const schedules = schedulePanel({ h, api, modal, toast, state: S });
 const termId = (agentId) => `${S.thread}|${agentId}`;
 const paneFor = (tid) => {
   const i = String(tid).lastIndexOf('|');
@@ -87,6 +91,9 @@ function connect() {
   const ws = new WebSocket(`ws://${location.host}/ws`);
   S.sock = ws;
   ws.onopen = () => {
+    schedules.refresh();
+    $('#connection').textContent = 'Connected';
+    $('#connection').classList.add('online');
     for (const id of Object.keys(S.panes)) attachPane(id);
   };
   ws.onmessage = (ev) => {
@@ -95,12 +102,21 @@ function connect() {
     switch (msg.type) {
       case 'replay':
         if (pane) {
+          pane.exited = false;
+          pane.el.classList.remove('missing');
+          pane.notice.classList.add('hidden');
+          pane.shellOnly = msg.shellOnly;
+          pane.cwd = msg.cwd;
+          $('.cwd', pane.el).textContent = tilde(msg.cwd);
+          $('.cwd', pane.el).title = msg.cwd;
+          renderRoles();
           pane.term.reset();
           pane.marker = null;
           if (msg.markOffset != null) {
             pane.term.write(msg.data.slice(0, msg.markOffset), () => { pane.marker = pane.term.registerMarker(0); });
             pane.term.write(msg.data.slice(msg.markOffset));
           } else pane.term.write(msg.data);
+          if (msg.exited) showExit(pane, msg);
         }
         break;
       case 'mark':
@@ -111,7 +127,7 @@ function connect() {
         if (pane) { pane.term.write(msg.data); markBusy(msg.id.slice(msg.id.lastIndexOf('|') + 1)); }
         break;
       case 'exit':
-        if (pane) pane.term.write(`\r\n\x1b[90m[process exited with code ${msg.exitCode}. Use ↻ to restart]\x1b[0m\r\n`);
+        if (pane) showExit(pane, msg);
         break;
       case 'thread': {
         const t = msg.thread;
@@ -136,12 +152,19 @@ function connect() {
       case 'job-output':
         onJobMessage(msg);
         break;
+      case 'schedules-changed':
+        schedules.refresh();
+        break;
       case 'config-changed':
         reloadState();
         break;
     }
   };
-  ws.onclose = () => setTimeout(connect, 1000);
+  ws.onclose = () => {
+    $('#connection').classList.remove('online');
+    $('#connection').textContent = 'Reconnecting…';
+    setTimeout(connect, 1200);
+  };
 }
 const send = (msg) => S.sock?.readyState === 1 && S.sock.send(JSON.stringify(msg));
 
@@ -155,39 +178,77 @@ function markBusy(id) {
   busyTimers[id] = setTimeout(() => dot.classList.remove('on'), 1200);
 }
 
+function showExit(pane, msg) {
+  const missing = msg.exitCode === 127;
+  const name = pane.agent.name;
+  pane.exited = true;
+  pane.el.classList.toggle('missing', missing);
+  pane.notice.replaceChildren(
+    missing && icon('terminal', 26),
+    h('strong', {}, missing ? `${name} unavailable` : msg.error || `Process exited (${msg.exitCode})`),
+    missing && h('p', {}, `Install ${name} or check the command in Settings. Then restart this pane.`),
+    h('div', { class: 'notice-actions' },
+      h('button', { onclick: settingsDialog }, 'Settings'),
+      h('button', { onclick: () => restartPane(pane.agent.id) }, icon('retry', 14), 'Restart')));
+  pane.notice.classList.remove('hidden');
+}
+
 function buildPanes() {
   const wrap = $('#panes');
-  for (const p of Object.values(S.panes)) p.term.dispose();
+  for (const p of Object.values(S.panes)) { p.observer.disconnect(); p.term.dispose(); }
   S.panes = {};
-  wrap.innerHTML = '';
-  if (!S.activeId || !S.agents.find((a) => a.id === S.activeId)) S.activeId = S.agents[0]?.id;
-
-  for (const agent of S.agents) {
+  wrap.replaceChildren();
+  $('#focus-switch').replaceChildren();
+  if (!S.agents.some((a) => a.id === S.activeId)) S.activeId = S.agents[0]?.id;
+  $('#loopbar').classList.toggle('hidden', !S.agents.length);
+  if (!S.agents.length) {
+    $('#path-target').textContent = 'No active agent';
+    wrap.append(h('div', { class: 'no-agents' }, icon('terminal', 28), h('strong', {}, 'No agents enabled'),
+      h('button', { onclick: settingsDialog }, 'Choose agents')));
+    return;
+  }
+  for (const [i, agent] of S.agents.entries()) {
     const body = h('div', { class: 'pane-body' });
+    const notice = h('div', { class: 'pane-notice hidden' });
+    const upload = h('input', { type: 'file', multiple: true, class: 'hidden', onchange: () => {
+      if (upload.files.length) attachFiles(agent.id, [...upload.files]);
+      upload.value = '';
+    } });
+    const focus = () => { setActive(agent.id); toggleFocusLayout(true); };
+    const btn = (symbol, title, action) => h('button', { class: 'ghost small', title, 'aria-label': title, onclick: action }, icon(symbol, 15));
     const el = h('div', { class: 'pane', 'data-id': agent.id, style: { '--pane-color': agent.color || '#6aa5ff' } },
       h('div', { class: 'pane-head' },
         h('span', { class: 'pdot' }),
-        h('span', { class: 'pname' }, agent.name),
+        h('span', { class: 'pname', title: `${agent.name} · Alt+${i + 1}` }, agent.name),
         h('span', { class: 'role' }),
         h('span', { class: 'busy', title: 'Producing output' }),
-        h('span', { class: 'cwd', title: agent.cwd }, tilde(agent.cwd)),
         h('div', { class: 'spacer' }),
-        h('button', { class: 'ghost small', title: 'Focus this pane (Alt+number)', onclick: () => { setActive(agent.id); toggleFocusLayout(true); } }, '⤢'),
-        h('button', { class: 'ghost small', title: `Restart ${agent.command}`, onclick: () => restartPane(agent.id) }, '↻'),
-        h('button', { class: 'ghost small', title: 'Open a plain shell here instead', onclick: () => restartPane(agent.id, true) }, '>_'),
-      ),
-      body,
-    );
+        btn('expand', 'Focus this pane', focus),
+        btn('retry', `Restart ${agent.name}`, () => restartPane(agent.id)),
+        btn('terminal', 'Replace this agent with a plain shell', () => restartPane(agent.id, true))),
+      body, notice,
+      h('div', { class: 'pane-foot' },
+        upload, btn('attach', 'Attach files to ' + agent.name, () => upload.click()),
+        h('span', { class: 'cwd', title: agent.cwd }, tilde(agent.cwd)),
+        h('div', { class: 'spacer' }), h('span', { class: 'usage' })));
     wrap.append(el);
+    $('#focus-switch').append(h('button', { class: 'ghost small', title: `${agent.name} (Alt+${i + 1})`,
+      style: { '--pane-color': agent.color }, onclick: () => setActive(agent.id) }, h('span', { class: 'pdot' }), agent.name));
 
     const term = new Terminal({
       fontFamily: "'JetBrains Mono', 'SF Mono', Menlo, 'Cascadia Mono', Consolas, monospace",
-      fontSize: Number(localStorage.getItem('aw.fontSize')) || 12.5,
+      fontSize: Number(localStorage.getItem('aw.fontSize')) || (S.windows ? 14 : 12.5),
       cursorBlink: true,
       scrollback: 10000,
       allowProposedApi: true,
       macOptionIsMeta: true,
-      theme: { background: '#0b0d10', foreground: '#d7dce3', cursor: agent.color, selectionBackground: '#3a4a6a' },
+      theme: {
+        background: '#0c0e12', foreground: '#d7dce3', cursor: agent.color, selectionBackground: '#394d65',
+        black: '#15191f', red: '#ff817d', green: '#69dba6', yellow: '#ebc16b', blue: '#80adff',
+        magenta: '#c6a4ff', cyan: '#6edce4', white: '#d7dce3', brightBlack: '#909bab',
+        brightRed: '#ff9893', brightGreen: '#8de9b5', brightYellow: '#ffdc93', brightBlue: '#aac6ff',
+        brightMagenta: '#dabdff', brightCyan: '#96f0f3', brightWhite: '#f5f7fb',
+      },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -200,8 +261,13 @@ function buildPanes() {
         if (e.type !== 'keydown' || !e.ctrlKey || e.altKey || e.metaKey) return true;
         const k = e.key.toLowerCase();
         if (k === 'c' && (e.shiftKey || term.hasSelection())) {
-          if (term.hasSelection()) navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
-          if (!e.shiftKey) term.clearSelection();
+          if (term.hasSelection()) {
+            const selection = term.getSelection();
+            if (!navigator.clipboard) toast('Use the browser Copy command for this selection.', 'err');
+            else navigator.clipboard.writeText(selection).then(() => {
+              if (!e.shiftKey && term.getSelection() === selection) term.clearSelection();
+            }).catch(() => toast('Clipboard access was denied. The selection is still available.', 'err'));
+          }
           e.preventDefault();
           return false;
         }
@@ -209,15 +275,18 @@ function buildPanes() {
         return true;
       });
     }
-    term.onData((data) => send({ type: 'input', id: termId(agent.id), data }));
+    const id = termId(agent.id);
+    term.onData((data) => send({ type: 'input', id, data }));
+    term.onResize(({ cols, rows }) => send({ type: 'resize', id, cols, rows }));
     term.textarea?.addEventListener('focus', () => setActive(agent.id, false));
-    const pane = { term, fit, el, marker: null };
+    const pane = { term, fit, el, notice, agent, marker: null };
     S.panes[agent.id] = pane;
 
-    new ResizeObserver(debounce(() => {
+    pane.observer = new ResizeObserver(debounce(() => {
+      if (!body.clientWidth || !body.clientHeight || S.panes[agent.id] !== pane) return;
       try { fit.fit(); } catch {}
-      send({ type: 'resize', id: termId(agent.id), cols: term.cols, rows: term.rows });
-    }, 60)).observe(body);
+    }, 60));
+    pane.observer.observe(body);
 
     el.addEventListener('mousedown', () => setActive(agent.id, false));
     // Drop a path from the file tree / changes list.
@@ -250,13 +319,15 @@ function buildPanes() {
 function attachPane(id) {
   const p = S.panes[id];
   if (!p) return;
-  try { p.fit.fit(); } catch {}
+  if (p.el.clientWidth) { try { p.fit.fit(); } catch {} }
   send({ type: 'attach', id: termId(id), cols: p.term.cols, rows: p.term.rows });
 }
 
 async function restartPane(id, shellOnly = false) {
   const p = S.panes[id];
-  await api('POST', '/api/terminal/restart', { id: termId(id), shellOnly, cols: p.term.cols, rows: p.term.rows });
+  try {
+    await api('POST', '/api/terminal/restart', { id: termId(id), shellOnly, cols: p.term.cols, rows: p.term.rows });
+  } catch (e) { return toast(e.message, 'err'); }
   p.term.focus();
 }
 
@@ -265,20 +336,38 @@ function setActive(id, focus = true) {
   S.activeId = id;
   localStorage.setItem('aw.active', id);
   for (const [pid, p] of Object.entries(S.panes)) p.el.classList.toggle('active', pid === id);
-  if (focus) S.panes[id].term.focus();
+  const agent = S.panes[id].agent;
+  $('#path-target').textContent = 'Insert into ' + agent.name;
+  $('#path-target').style.setProperty('--target-color', agent.color);
+  [...$('#focus-switch').children].forEach((el, i) => el.setAttribute('aria-pressed', S.agents[i].id === id));
+  if (focus) {
+    S.panes[id].el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    S.panes[id].term.focus();
+  }
 }
 
 function toggleFocusLayout(force) {
   const panes = $('#panes');
   const on = force ?? !panes.classList.contains('focus');
   panes.classList.toggle('focus', on);
+  $('#btn-layout').replaceChildren(icon(on ? 'columns' : 'expand', 15), on ? 'Columns' : 'Focus');
+  $('#btn-layout').setAttribute('aria-pressed', on);
   localStorage.setItem('aw.focus', on ? '1' : '');
+}
+
+function canInsert(id) {
+  if (S.sock?.readyState !== 1 || !S.panes[id] || S.panes[id].exited) {
+    toast('Connect or restart the pane before inserting a file.', 'err');
+    return false;
+  }
+  return true;
 }
 
 function insertPath(agentId, absPath) {
   const agent = S.agents.find((a) => a.id === agentId);
   if (!agent) return;
-  let p = relTo(agent.cwd, absPath);
+  if (!canInsert(agentId)) return;
+  let p = relTo(S.panes[agentId]?.cwd || agent.cwd, absPath);
   if (/\s/.test(p)) p = `"${p}"`;
   const text = `${agent.pathPrefix || ''}${p} `;
   send({ type: 'input', id: termId(agentId), data: `\x1b[200~${text}\x1b[201~` });
@@ -288,6 +377,7 @@ function insertPath(agentId, absPath) {
 
 /** Save pasted/dropped files on the server and paste their paths into the agent, like a terminal does. */
 async function attachFiles(agentId, files) {
+  if (!canInsert(agentId)) return;
   const agent = S.agents.find((a) => a.id === agentId);
   const id = termId(agentId);
   const paths = [];
@@ -301,11 +391,12 @@ async function attachFiles(agentId, files) {
       paths.push(/\s/.test(j.path) ? `"${j.path}"` : j.path);
     } catch (e) { toast(`Could not attach ${f.name || 'the picture'}: ${e.message}`, 'err'); }
   }
-  if (!paths.length) return;
+  if (!paths.length || !canInsert(agentId)) return;
+  if (id !== termId(agentId)) return toast('The active thread changed. Attach the files again in the intended thread.', 'err');
   const text = `${paths.join(' ')} `;
   send({ type: 'input', id, data: `\x1b[200~${text}\x1b[201~` });
   setActive(agentId);
-  toast(`→ ${agent?.name || agentId}: ${paths.length === 1 ? 'picture attached' : `${paths.length} files attached`}`);
+  toast(`→ ${agent?.name || agentId}: ${paths.length === 1 ? 'file attached' : `${paths.length} files attached`}`);
 }
 
 function renderRoles() {
@@ -315,7 +406,7 @@ function renderRoles() {
     const isDev = id === S.loop.dev;
     const isRev = S.loop.reviewers.includes(id);
     role.className = `role ${isDev ? 'dev' : isRev ? 'rev' : ''}`;
-    role.textContent = isDev ? 'dev' : isRev ? 'reviewer' : '';
+    role.textContent = p.shellOnly ? 'Shell' : isDev ? 'Dev' : isRev ? 'Reviewer' : '';
   }
 }
 
@@ -352,11 +443,12 @@ function fileNode(entry, depth, { root = false, branch = '' } = {}) {
     'data-branch': branch,
     ondragstart: (e) => { e.dataTransfer.setData('text/x-aw-path', entry.path); e.dataTransfer.setData('text/plain', entry.path); },
   },
-  h('span', { class: 'twisty' }, entry.dir ? (expanded.has(entry.path) ? '▾' : '▸') : ''),
-  h('span', { class: `name ${st ? 'st-' + st : ''}` }, root ? entry.name : entry.name),
+  h('span', { class: 'twisty' }, entry.dir && icon(expanded.has(entry.path) ? 'down' : 'right', 13)),
+  icon(entry.dir ? 'folder' : /\.(m?js|tsx?|jsx|css|html|py|rs|go|cs|json)$/i.test(entry.name) ? 'code' : 'file', 15),
+  h('span', { class: `name ${st ? 'st-' + st : ''}` }, entry.name),
   h('span', { class: 'acts' },
-    h('button', { title: 'Insert path into active agent', onclick: (e) => { e.stopPropagation(); insertPath(S.activeId, entry.path); } }, '⤵'),
-    !entry.dir && h('button', { title: 'View file', onclick: (e) => { e.stopPropagation(); viewFile(entry.path); } }, '👁'),
+    h('button', { title: 'Insert path into active agent', onclick: (e) => { e.stopPropagation(); insertPath(S.activeId, entry.path); } }, icon('insert', 14)),
+    !entry.dir && h('button', { title: 'View file', onclick: (e) => { e.stopPropagation(); viewFile(entry.path); } }, icon('eye', 14)),
   ));
   const kids = h('div', { class: 'kids' });
   wrap.append(row, kids);
@@ -375,7 +467,7 @@ function fileNode(entry, depth, { root = false, branch = '' } = {}) {
       if (e.altKey) return insertPath(S.activeId, entry.path);
       if (expanded.has(entry.path)) { expanded.delete(entry.path); kids.innerHTML = ''; }
       else { expanded.add(entry.path); load(); }
-      $('.twisty', row).textContent = expanded.has(entry.path) ? '▾' : '▸';
+      $('.twisty', row).replaceChildren(icon(expanded.has(entry.path) ? 'down' : 'right', 13));
       saveExpanded();
     } else if (e.altKey || e.metaKey) {
       viewFile(entry.path);
@@ -394,7 +486,10 @@ function renderTree() {
   const tree = $('#tree');
   tree.innerHTML = '';
   if (!S.repos.length) {
-    tree.append(h('div', { class: 'empty' }, `No repos found in ${S.config.workspaceRoot}. Add one from the repo menu in the top left, or set workspaceRoot in Settings.`));
+    tree.append(h('div', { class: 'empty empty-repos' }, icon('folder', 24), h('strong', {}, 'Open a repository'),
+      h('span', {}, `No repositories found in ${S.config.workspaceRoot}.`),
+      h('button', { onclick: addRepoDialog }, icon('plus', 14), 'Add folder'),
+      h('button', { class: 'ghost', onclick: settingsDialog }, 'Set workspace root')));
     return;
   }
   const cur = currentRepo();
@@ -450,7 +545,6 @@ async function refreshChanges() {
 
 function renderChanges() {
   const box = $('#changes');
-  const openState = JSON.parse(localStorage.getItem('aw.repoOpen') || '{}');
   box.innerHTML = '';
   const sorted = [...S.changes].sort((a, b) => (b.path === S.repo) - (a.path === S.repo) || (b.files?.length || 0) - (a.files?.length || 0));
   sorted.forEach((r, i) => { if (S.repo !== '*' && i === 1) box.append(h('div', { class: 'group-label' }, 'Other repos')); renderRepoCard(r); });
@@ -462,7 +556,7 @@ function renderChanges() {
         h('span', { class: 'meta' }, r.error ? r.error : r.isRepo === false ? 'not a git repo' : `⎇ ${r.branch}${r.ahead ? ` ↑${r.ahead}` : ''}${r.behind ? ` ↓${r.behind}` : ''}`),
         h('div', { class: 'spacer' }),
         h('span', { class: 'count' }, n || ''),
-        h('button', { class: 'ghost small', title: 'Repo settings (push / deploy commands)', onclick: () => repoSettings(r) }, '⚙'),
+        h('button', { class: 'ghost small', title: 'Repo settings (push / deploy commands)', onclick: () => repoSettings(r) }, icon('settings', 14)),
       ));
     if (n) {
       for (const f of r.files) {
@@ -486,13 +580,11 @@ function renderChanges() {
         h('button', { onclick: () => runJob(r, 'push'), title: r.push || 'no push command' }, `Push${r.ahead ? ` (${r.ahead})` : ''}`),
         h('button', { onclick: () => runJob(r, 'deploy'), title: r.deploy || 'no deploy command set', disabled: false }, 'Deploy'),
         h('div', { class: 'spacer' }),
-        h('button', { class: 'ghost small', title: 'Insert repo path into active agent', onclick: () => insertPath(S.activeId, r.path) }, '⤵'),
+        h('button', { class: 'ghost small', title: 'Insert repo path into active agent', onclick: () => insertPath(S.activeId, r.path) }, icon('insert', 14)),
       ));
     }
     box.append(card);
-    void openState;
   }
-  void 0;
   if (!S.changes.length) box.append(h('div', { class: 'empty' }, 'No repos configured.'));
 }
 
@@ -512,7 +604,7 @@ function closeViewer() { $('#viewer').classList.add('hidden'); }
 
 function codeView(text, classify) {
   const box = h('div', { class: 'code' });
-  const lines = text.split('\n');
+  const lines = text.split(/\r?\n/);
   if (lines.length && lines[lines.length - 1] === '') lines.pop();
   const frag = document.createDocumentFragment();
   let n = 0;
@@ -547,7 +639,7 @@ async function viewDiff(repo, f) {
 function modal({ title, body, actions }) {
   const card = $('#modal .modal-card');
   card.innerHTML = '';
-  const close = () => $('#modal').classList.add('hidden');
+  const close = () => $('#modal').close();
   const foot = h('div', { class: 'modal-foot' });
   let busy = false;
   for (const a of actions) {
@@ -556,16 +648,17 @@ function modal({ title, body, actions }) {
       onclick: async () => {
         if (busy) return;
         busy = true;
-        try { if ((await a.onClick?.()) !== false) close(); } catch {} finally { busy = false; }
+        try { if ((await a.onClick?.()) !== false) close(); } catch (e) { toast(e.message, 'err'); } finally { busy = false; }
       },
     }, a.label));
   }
-  card.append(h('div', { class: 'modal-head' }, title), h('div', { class: 'modal-body' }, body), foot);
-  $('#modal').classList.remove('hidden');
-  const first = card.querySelector('textarea, input');
+  card.append(h('div', { class: 'modal-head', id: 'modal-heading' }, title, h('div', { class: 'spacer' }),
+    h('button', { class: 'ghost', title: 'Close (Esc)', onclick: close }, icon('close'))), h('div', { class: 'modal-body' }, body), foot);
+  $('#modal').showModal();
+  const first = card.querySelector('textarea, input:not([type=file])');
   first?.focus();
   card.onkeydown = (e) => {
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); foot.querySelector('.primary')?.click(); }
+    if (!e.isComposing && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); (foot.querySelector('.primary') || card.querySelector('form button[type=submit]'))?.click(); }
   };
   return close;
 }
@@ -579,35 +672,36 @@ function renderLoop() {
   if (!L) return;
   if (S.pendingTitle != null) L.title = S.pendingTitle;
   else if (document.activeElement !== $('#task-title')) $('#task-title').value = L.title || '';
-  const phaseText = { implementing: 'implementing', reviewing: 'in review', fixing: 'fixing review comments' }[L.phase] || L.phase;
-  $('#round-badge').innerHTML = '';
-  $('#round-badge').append('Round ', h('b', {}, L.round), ` · ${phaseText}`);
-
+  const phaseText = { implementing: 'Implementing', reviewing: 'In review', fixing: 'Fixing' }[L.phase] || L.phase;
+  const reviewing = L.phase === 'reviewing';
+  $('#round-badge').replaceChildren(icon('retry', 14), `Round ${L.round}`, h('span', {}, phaseText));
+  $('#btn-review').classList.toggle('primary', !reviewing);
+  $('#btn-feedback').classList.toggle('primary', reviewing);
+  $('#custom-line').placeholder = reviewing ? 'Add instructions for the dev (optional)' : 'Add review instructions (optional)';
   const dev = $('#dev-pick');
-  dev.innerHTML = '';
-  for (const a of S.agents) {
-    dev.append(h('span', { class: `chip ${L.dev === a.id ? 'on' : ''}`, style: { '--c': a.color }, onclick: () => updateLoop({ dev: a.id, reviewers: L.reviewers.filter((r) => r !== a.id) }) },
-      h('span', { class: 'cdot', style: { background: a.color } }), a.name));
-  }
+  dev.replaceChildren(...S.agents.map((a) => h('option', { value: a.id, selected: L.dev === a.id }, a.name)));
+  dev.onchange = () => updateLoop({ dev: dev.value, reviewers: L.reviewers.filter((id) => id !== dev.value) });
   const rev = $('#rev-pick');
-  rev.innerHTML = '';
+  rev.replaceChildren();
   for (const a of S.agents) {
-    const isDev = a.id === L.dev;
+    if (a.id === L.dev) continue;
     const on = L.reviewers.includes(a.id);
-    rev.append(h('span', {
-      class: `chip ${on ? 'on' : ''} ${isDev ? 'disabled' : ''}`, style: { '--c': a.color },
-      onclick: () => !isDev && updateLoop({ reviewers: on ? L.reviewers.filter((r) => r !== a.id) : [...L.reviewers, a.id] }),
-    }, h('span', { class: 'cdot', style: { background: a.color } }), a.name));
+    rev.append(h('button', {
+      class: `chip ${on ? 'on' : ''}`, style: { '--c': a.color }, 'aria-pressed': String(on),
+      onclick: () => updateLoop({ reviewers: on ? L.reviewers.filter((r) => r !== a.id) : [...L.reviewers, a.id] }),
+    }, h('span', { class: 'cdot' }), a.name, on && icon('check', 13)));
   }
+  if (!rev.children.length) rev.append(h('button', { class: 'small', onclick: settingsDialog }, 'Enable another agent'));
   renderRoles();
   pollReviews();
 }
 
 async function updateLoop(patch) {
-  Object.assign(S.loop, patch);
-  renderLoop();
-  S.loop = await api('PATCH', `/api/threads/${S.thread}`, patch);
-  renderLoop();
+  const thread = S.thread;
+  try {
+    const next = await api('PATCH', `/api/threads/${thread}`, patch);
+    if (thread === S.thread) { S.loop = next; renderLoop(); }
+  } catch (e) { toast(e.message, 'err'); return false; }
 }
 
 let reviewPoll;
@@ -618,11 +712,12 @@ async function pollReviews() {
   if (L.phase !== 'reviewing') { box.innerHTML = ''; return; }
   let st = {};
   try { st = await api('GET', '/api/loop/reviews'); } catch {}
+  if (L !== S.loop || L.phase !== 'reviewing') return;
   box.innerHTML = '';
   for (const id of L.reviewers) {
     const s = st[id] || {};
     if (s.ready) {
-      box.append(h('span', { class: 'chip status ready', title: 'Review file written. Click to read it.', onclick: () => viewReview(id, s.path) }, `✓ ${agentName(id)}`));
+      box.append(h('button', { class: 'chip status ready', title: 'Review file written. Click to read it.', onclick: () => viewReview(id, s.path) }, `✓ ${agentName(id)}`));
     } else {
       box.append(h('span', { class: 'chip status waiting', title: 'Waiting for the reviewer to write its review file' }, `… ${agentName(id)}`,
         h('button', { class: 'ghost', title: 'Use what it printed in the terminal instead', onclick: () => sendFeedback({ forcePreview: true }) }, 'grab')));
@@ -645,12 +740,14 @@ async function guarded(fn) {
 
 async function requestReview() {
   const L = S.loop;
+  if (!L) return;
   const reviewers = L.reviewers.filter((r) => r !== L.dev);
   if (!reviewers.length) return toast('Pick at least one reviewer first.', 'err');
   const custom = $('#custom-line').value.trim();
   try {
     if ($('#preview-toggle').checked) {
       const { prompts, fileCount } = await api('POST', '/api/loop/review', { reviewers, custom, preview: true });
+      if (S.thread !== L.id) return;
       const areas = {};
       const body = reviewers.map((id) => field(`To ${agentName(id)}`, (areas[id] = h('textarea', { rows: 12, value: prompts[id] }))));
       body.unshift(h('div', { class: 'empty', style: { padding: 0 } }, `${fileCount} changed file(s) in scope.`));
@@ -672,9 +769,11 @@ async function doReview(reviewers, custom, overrides) {
 
 async function sendFeedback({ forcePreview = false } = {}) {
   const L = S.loop;
+  if (!L?.reviewers.length) return toast('Pick at least one reviewer first.', 'err');
   const custom = $('#custom-line').value.trim();
   try {
     const st = await api('GET', '/api/loop/reviews');
+    if (S.thread !== L.id) return;
     const overrides = {};
     const missing = [];
     for (const id of L.reviewers) {
@@ -686,6 +785,7 @@ async function sendFeedback({ forcePreview = false } = {}) {
       return;
     }
     const { prompt } = await api('POST', '/api/loop/feedback', { custom, overrides, preview: true });
+    if (S.thread !== L.id) return;
     const area = h('textarea', { rows: 22, value: prompt });
     const body = [area];
     if (missing.length) {
@@ -737,7 +837,7 @@ function onJobMessage(msg) {
         h('pre', {}, j.output || ''));
       $('#jobs-list').prepend(el);
       $('#jobs').classList.remove('collapsed');
-      $('#btn-jobs-toggle').textContent = '▾';
+      $('#btn-jobs-toggle').setAttribute('aria-expanded', 'true');
     }
     const stEl = $('.jst', el);
     stEl.className = `jst ${j.status}`;
@@ -850,13 +950,13 @@ function shrinkImage(fileObj, size) {
 }
 
 async function pickFolders(opts) {
-  toast('Opening the folder picker… (check your Dock if it opens behind the browser)');
+  toast(S.windows ? 'Opening Explorer…' : 'Opening the folder picker…');
   const { paths } = await api('POST', '/api/pick-folder', opts);
   return paths;
 }
 
 function addRepoDialog() {
-  const input = h('input', { placeholder: '~/Projects/my-repo', style: { flex: 1 } });
+  const input = h('input', { placeholder: S.windows ? 'C:\\Projects\\my-repo' : '~/Projects/my-repo', style: { flex: 1 } });
   const close = modal({
     title: 'Add repos',
     body: [
@@ -864,17 +964,21 @@ function addRepoDialog() {
         h('button', { class: 'primary', onclick: async () => {
           try {
             const paths = await pickFolders({ prompt: 'Choose one or more repo folders', multiple: true });
-            if (!paths.length) return;
+            if (!paths.length || !canInsert(agentId)) return;
+  if (id !== termId(agentId)) return toast('The active thread changed. Attach the files again in the intended thread.', 'err');
             const { added } = await api('POST', '/api/repos/many', { paths });
             toast(`Added ${added.map(basename).join(', ')}`, 'ok');
             close();
             if (added.length === 1) selectRepo(added[0]);
           } catch (e) { toast(e.message, 'err'); }
-        } }, navigator.platform.startsWith('Win') ? 'Choose in Explorer…' : 'Choose in Finder…'),
-        h('span', { class: 'empty', style: { padding: 0 } }, 'you can select several folders at once')),
-      field('…or type a path', input, 'absolute or ~/…'),
+        } }, S.windows ? 'Choose in Explorer…' : IS_MAC ? 'Choose in Finder…' : 'Choose folders…'),
+        h('span', { class: 'empty', style: { padding: 0 } }, 'Select one or more folders.')),
+      field('Or paste a full folder path', input),
     ],
-    actions: [{ label: 'Cancel' }, { label: 'Add', class: 'primary', onClick: () => api('POST', '/api/repos', { path: input.value }).catch((e) => { toast(e.message, 'err'); return false; }) }],
+    actions: [{ label: 'Cancel' }, { label: 'Add', class: 'primary', onClick: async () => {
+      const { path } = await api('POST', '/api/repos', { path: input.value });
+      await selectRepo(path);
+    } }],
   });
 }
 
@@ -884,9 +988,10 @@ function settingsDialog() {
   const review = h('textarea', { rows: 12, value: c.prompts.review });
   const feedback = h('textarea', { rows: 8, value: c.prompts.feedback });
   const root = h('input', { value: c.workspaceRoot });
+  const openAsTab = h('input', { type: 'checkbox', checked: c.openAs === 'tab' });
   const autoSubmit = h('input', { type: 'checkbox', checked: c.autoSubmit });
   const inlineMax = h('input', { type: 'number', value: c.inlineDiffMaxLines, style: { width: '90px' } });
-  const fontSize = h('input', { type: 'number', step: '0.5', value: localStorage.getItem('aw.fontSize') || 12.5, style: { width: '70px' } });
+  const fontSize = h('input', { type: 'number', min: 8, max: 36, step: '0.5', value: localStorage.getItem('aw.fontSize') || (S.windows ? 14 : 12.5), style: { width: '70px' } });
   // ---- Agents: any number of CLIs, each can be switched off, reordered or removed.
   const makeRow = (a) => ({
     a,
@@ -907,7 +1012,7 @@ function settingsDialog() {
         r.enabled, r.color, r.name, r.command, r.prefix, r.cont, r.cwd,
         h('span', { class: 'row-acts' },
           h('button', { class: 'ghost small', title: 'Move left', disabled: i === 0, onclick: () => { [agentRows[i - 1], agentRows[i]] = [agentRows[i], agentRows[i - 1]]; drawAgents(); } }, '↑'),
-          h('button', { class: 'ghost small', title: 'Remove', onclick: () => { agentRows.splice(i, 1); drawAgents(); } }, '✕')))),
+          h('button', { class: 'ghost small', title: 'Remove', onclick: () => { agentRows.splice(i, 1); drawAgents(); } }, icon('close', 14))))),
     );
     for (const r of agentRows) r.enabled.onchange = drawAgents;
   };
@@ -936,31 +1041,33 @@ function settingsDialog() {
   const doctorOut = h('div', { class: 'doctor' });
   const runDoctor = async () => {
     doctorOut.innerHTML = '';
-    doctorOut.append(h('div', { class: 'empty', style: { padding: 0 } }, 'Asking your login shell…'));
+    doctorOut.append(h('div', { class: 'empty', style: { padding: 0 } }, 'Checking saved commands…'));
     try {
       const d = await api('GET', '/api/doctor');
       doctorOut.innerHTML = '';
+      doctorOut.append(h('div', { class: 'doctor-row' }, h('b', {}, 'Shell'), h('span', {}, d.shell)));
+      if (d.git) doctorOut.append(h('div', { class: 'doctor-row' }, h('b', {}, 'Git'), h('span', { class: 'st-A' }, `✓ ${d.git}`)));
       for (const a of d.agents) {
         const row = agentRows.find((r) => r.a.id === a.id);
         if (!row) continue;
         const status = a.found
           ? h('span', { class: 'st-A' }, a.via === 'search' ? `✓ not on PATH, will use ${a.program}` : `✓ ${a.program}`)
-          : h('span', { class: 'st-D' }, `✕ "${a.command.split(/\s+/)[0]}" not found`);
+          : h('span', { class: 'st-D' }, `${a.program} not found. Check the command above.`);
         doctorOut.append(h('div', { class: 'doctor-row' }, h('b', {}, a.name), status,
-          ...a.alternatives.filter((p) => p !== a.program).map((p) => h('button', { class: 'ghost small', title: 'Use this binary', onclick: () => { row.command.value = p + (a.command.match(/\s.*$/s)?.[0] || ''); } }, `use ${p}`))));
+          ...a.alternatives.filter((p) => p !== a.program).map((p) => h('button', { class: 'ghost small', title: 'Use this binary', onclick: () => { row.command.value = `"${p}"${a.rest}`; row.command.focus(); } }, `use ${p}`))));
       }
       if (!d.git) {
         doctorOut.append(h('div', { class: 'st-D', style: { padding: '4px 0 0' } },
           'git was not found. The Changes list, diffs and commits need it. Install Git (on Windows: Git for Windows, which Claude Code also needs) and restart Crossreview.'));
       }
-      if (d.inheritedVars.length) {
+      if (!S.windows && d.inheritedVars.length) {
         doctorOut.append(h('div', { class: 'empty', style: { padding: '4px 0 0' } },
           `The workbench was started with ${d.inheritedSummary} set (probably from inside another agent or IDE terminal). Agent panes get a clean login environment, so these are not passed on.`));
       }
     } catch (e) { doctorOut.innerHTML = ''; doctorOut.append(h('div', { class: 'st-D' }, e.message)); }
   };
   const doctorBox = h('div', { class: 'field' },
-    h('span', {}, 'Agent CLIs ', h('button', { class: 'ghost small', onclick: runDoctor }, 'check again')),
+    h('span', {}, 'Agent CLIs · saved commands ', h('button', { class: 'ghost small', onclick: runDoctor }, 'check again')),
     doctorOut);
   setTimeout(runDoctor, 0);
   const reset = (which, area) => h('button', { class: 'ghost small', onclick: () => { area.value = S.defaultPrompts[which]; } }, 'reset to default');
@@ -970,9 +1077,15 @@ function settingsDialog() {
     body: [
       field('Workspace root', h('div', { style: { display: 'flex', gap: '6px' } }, Object.assign(root, { style: 'flex:1' }),
         h('button', { onclick: async () => { try { const [p] = await pickFolders({ prompt: 'Folder that holds your repos', start: root.value }); if (p) root.value = p; } catch (e) { toast(e.message, 'err'); } } }, 'Browse…')),
-        'the folder that holds your repos; git repos directly inside it appear automatically'),
-      h('div', { class: 'field' }, h('span', {}, 'Agents', h('span', { class: 'help' }, ' · one pane per enabled agent, in this order')), agentList, h('div', {}, presetPick)),
+        'Git repositories directly inside this folder appear automatically'),
+      h('div', { class: 'field' }, h('span', {}, 'Agents', h('span', { class: 'help' }, S.windows ? ' · use commands or paths like "C:\\Program Files\\Tool\\agent.exe" --flag' : ' · one pane per enabled agent, in this order')), agentList, h('div', {}, presetPick)),
       doctorBox,
+      h('div', { class: 'preferences' },
+        h('label', { class: 'check' }, 'Terminal font size', fontSize),
+        S.windows && h('label', { class: 'check' }, openAsTab, 'Open in a browser tab on next launch'),
+        h('label', { class: 'check' }, autoSubmit, 'Press Enter after pasting prompts'),
+        h('label', { class: 'check' }, 'Inline diffs up to', inlineMax, 'lines')),
+      h('details', {}, h('summary', {}, 'Review prompts'),
       h('div', { class: 'field' },
         h('span', {}, 'Review request prompt ', reset('review', review)),
         h('span', { class: 'help' }, 'Variables: {{dev}} {{round}} {{changed_files}} {{diff}} {{diff_file}} {{review_file}} {{custom}}'),
@@ -980,21 +1093,28 @@ function settingsDialog() {
       h('div', { class: 'field' },
         h('span', {}, 'Send-back-to-dev prompt ', reset('feedback', feedback)),
         h('span', { class: 'help' }, 'Variables: {{round}} {{reviewers}} {{reviews}} {{custom}}'),
-        feedback),
-      h('div', { style: { display: 'flex', gap: '18px', alignItems: 'center', flexWrap: 'wrap' } },
-        h('label', { class: 'check', style: { display: 'flex', gap: '6px', alignItems: 'center' } }, autoSubmit, 'Press Enter after pasting prompts'),
-        h('label', { style: { display: 'flex', gap: '6px', alignItems: 'center' } }, 'Inline diffs up to', inlineMax, 'lines'),
-        h('label', { style: { display: 'flex', gap: '6px', alignItems: 'center' } }, 'Terminal font size', fontSize),
-        h('button', { class: 'ghost small', onclick: () => { json.value = JSON.stringify(collect(), null, 2); jsonWrap.classList.toggle('hidden'); } }, 'Edit raw JSON…')),
+        feedback)),
+      h('button', { class: 'ghost small raw-edit', onclick: (event) => {
+        json.value = JSON.stringify(collect(), null, 2);
+        const hidden = jsonWrap.classList.toggle('hidden');
+        event.currentTarget.textContent = hidden ? 'Edit raw JSON…' : 'Discard JSON edits';
+        if (!hidden) { json.focus(); jsonWrap.scrollIntoView({ block: 'nearest' }); }
+      } }, 'Edit raw JSON…'),
       jsonWrap,
     ],
     actions: [{ label: 'Cancel' }, {
       label: 'Save', class: 'primary', onClick: async () => {
         let next;
         try { next = jsonWrap.classList.contains('hidden') ? collect() : JSON.parse(json.value); } catch (e) { toast(`Invalid JSON: ${e.message}`, 'err'); return false; }
-        localStorage.setItem('aw.fontSize', fontSize.value);
+        if (!fontSize.value || !fontSize.checkValidity()) { fontSize.reportValidity(); return false; }
+        if (!Array.isArray(next?.agents)) throw new Error('Config needs a list of agents.');
         const commandsChanged = next.agents.some((a) => c.agents.find((o) => o.id === a.id)?.command !== a.command || (c.agents.find((o) => o.id === a.id)?.cwd || '') !== (a.cwd || ''));
-        await api('PUT', '/api/config', next).catch((e) => { toast(e.message, 'err'); throw e; });
+        await api('PUT', '/api/config', next);
+        localStorage.setItem('aw.fontSize', fontSize.value);
+        for (const p of Object.values(S.panes)) {
+          p.term.options.fontSize = Number(fontSize.value);
+          if (p.el.clientWidth) p.fit.fit();
+        }
         toast(commandsChanged ? 'Saved. Restart a pane (↻) to use its new command or folder.' : 'Saved.', 'ok');
       },
     }],
@@ -1003,13 +1123,14 @@ function settingsDialog() {
   function collect() {
     return {
       ...c,
-      workspaceRoot: root.value,
+      workspaceRoot: S.windows ? root.value.trim().replace(/^"(.*)"$/, '$1') : root.value,
       autoSubmit: autoSubmit.checked,
+      ...(S.windows && { openAs: openAsTab.checked ? 'tab' : 'app' }),
       inlineDiffMaxLines: Number(inlineMax.value) || 300,
       prompts: { ...c.prompts, review: review.value, feedback: feedback.value },
       agents: agentRows.map((r) => {
         const out = { ...r.a, name: r.name.value.trim() || r.a.id, command: r.command.value.trim(), pathPrefix: r.prefix.value, color: r.color.value, enabled: r.enabled.checked };
-        if (r.cwd.value.trim()) out.cwd = r.cwd.value.trim(); else delete out.cwd;
+        if (r.cwd.value.trim()) out.cwd = S.windows ? r.cwd.value.trim().replace(/^"(.*)"$/, '$1') : r.cwd.value.trim(); else delete out.cwd;
         if (r.cont.value.trim()) out.continueArgs = r.cont.value.trim(); else delete out.continueArgs;
         return out;
       }),
@@ -1019,12 +1140,18 @@ function settingsDialog() {
 
 // ---------------------------------------------------------------- boot
 async function reloadState({ rebuild = false } = {}) {
+  const current = S.thread;
   const st = await api('GET', '/api/state');
+  if (S.thread !== current) return;
   const agentsChanged = JSON.stringify(st.agents.map((a) => [a.id, a.name, a.color, a.cwd])) !== JSON.stringify(S.agents.map((a) => [a.id, a.name, a.color, a.cwd]));
   const reposChanged = JSON.stringify(st.repos.map((r) => [r.path, r.name, r.color, r.logo])) !== JSON.stringify(S.repos.map((r) => [r.path, r.name, r.color, r.logo]));
   S.config = st.config;
   S.home = st.home;
   S.sep = st.sep;
+  S.windows = st.platform === 'win32';
+  const shell = basename(st.shell).replace(/\.exe$/i, '');
+  $('#shell-name').textContent = ({ pwsh: 'PowerShell 7', powershell: 'Windows PowerShell' })[shell] || shell;
+  $('#shell-name').title = st.shell;
   S.configPath = st.configPath;
   S.defaultPrompts = st.defaultPrompts;
   S.agents = st.agents;
@@ -1047,7 +1174,8 @@ async function reloadState({ rebuild = false } = {}) {
 // ---------------------------------------------------------------- repos & threads
 function logoEl(repo, size = '') {
   const el = h('span', { class: `logo ${size}`, style: { background: repo?.color || '#3a4352' } });
-  if (!repo) { el.textContent = '∗'; return el; }
+  if (!repo) { el.append(icon('stack', 17)); return el; }
+  el.style.color = readableOn(repo.color);
   const logo = repo.logo || '';
   if (/^(data:|https?:)/.test(logo)) { el.style.background = 'transparent'; el.append(h('img', { src: logo, alt: '' })); }
   else if (logo) { el.style.background = 'transparent'; el.textContent = logo; }
@@ -1072,7 +1200,6 @@ function applyRepoTheme() {
   const repo = currentRepo();
   document.body.classList.toggle('tinted', !!repo);
   document.body.style.setProperty('--ws-color', repo?.color || '#6aa5ff');
-  document.body.style.setProperty('--ws-fg', readableOn(repo?.color));
   const logo = $('#repo-logo');
   logo.replaceWith(Object.assign(logoEl(repo), { id: 'repo-logo' }));
   $('#repo-name').textContent = repo ? repo.name : 'All repos';
@@ -1080,7 +1207,7 @@ function applyRepoTheme() {
   $('#repo-branch').textContent = ch?.branch ? `⎇ ${ch.branch}` : '';
   document.title = `${repo ? repo.name : 'All repos'} · Crossreview`;
   const meta = document.querySelector('meta[name=theme-color]');
-  if (meta) meta.content = repo?.color || '#111418';
+  if (meta) meta.content = '#16191f';
 }
 
 async function selectRepo(key) {
@@ -1095,12 +1222,25 @@ async function selectRepo(key) {
   if (!$('#tab-threads').classList.contains('hidden')) loadThreadList();
 }
 
+async function saveThreadTitle(id, title) {
+  try {
+    await api('PATCH', `/api/threads/${id}`, { title });
+    if (S.thread === id && S.pendingTitle === title) S.pendingTitle = null;
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+const drafts = new Map();
 async function selectThread(id) {
   if (id === S.thread && Object.keys(S.panes).length) return;
+  if (S.thread && S.pendingTitle != null) await saveThreadTitle(S.thread, S.pendingTitle);
+  if (S.thread) drafts.set(S.thread, $('#custom-line').value);
+  $('#custom-line').value = drafts.get(id) || '';
   send({ type: 'detach' });
   S.thread = id;
   localStorage.setItem(`aw.thread.${S.repo}`, id);
-  S.loop = await api('GET', `/api/threads/${id}`);
+  const thread = await api('GET', `/api/threads/${id}`);
+  if (S.thread !== id) return;
+  S.loop = thread;
   if (S.loop.repo !== S.repo) {
     // Opened from search in another repo.
     S.repo = S.loop.repo;
@@ -1126,9 +1266,9 @@ function renderThreadTabs() {
       h('span', { class: 'tt' }, t.title || 'Untitled thread'),
       t.round > 1 || t.phase !== 'implementing' ? h('span', { class: 'tr' }, `R${t.round}`) : null,
       live ? h('span', { class: 'live', title: 'Agents are producing output' }) : null,
-      h('button', { class: 'tx', title: 'Close thread (stops its agents; it stays in Threads history)', onclick: (e) => { e.stopPropagation(); closeThread(t.id); } }, '✕')));
+      h('button', { class: 'tx', title: 'Close thread (stops its agents; it stays in Threads history)', onclick: (e) => { e.stopPropagation(); closeThread(t.id); } }, icon('close', 14))));
   }
-  bar.append(h('button', { class: 'ttab-new', title: keyLabel('New thread in this repo (⌃⇧T)'), onclick: () => newThread() }, '+'));
+  $('.ttab.on', bar)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
 function deleteThread(t) {
@@ -1171,7 +1311,7 @@ function openRepoMenu() {
   menu.innerHTML = '';
   const filter = h('input', { placeholder: 'Switch repo…', spellcheck: false });
   const list = h('div');
-  const items = [{ path: '*', name: 'All repos', color: '#6aa5ff' }, ...S.repos];
+  const items = [{ path: '*', name: 'All repos', color: '#61dfc1' }, ...S.repos];
   let sel = 0;
   const draw = () => {
     list.innerHTML = '';
@@ -1188,7 +1328,7 @@ function openRepoMenu() {
           h('span', { class: 'ri-name' }, r.name),
           h('span', { class: 'ri-meta' }, r.path === '*' ? `${S.repos.length} repos` : [ch?.branch ? `⎇ ${ch.branch}` : '', n ? `${n} changed` : 'clean', ch?.ahead ? `↑${ch.ahead}` : ''].filter(Boolean).join(' · '))),
         live ? h('span', { class: 'ri-live', title: 'Agents working' }) : null,
-        r.path !== '*' ? h('button', { class: 'ghost small', title: 'Logo, color, push & deploy', onclick: (e) => { e.stopPropagation(); menu.classList.add('hidden'); repoSettings(r); } }, '⚙') : null);
+        r.path !== '*' ? h('button', { class: 'ghost small', title: 'Logo, color, push & deploy', onclick: (e) => { e.stopPropagation(); menu.classList.add('hidden'); repoSettings(r); } }, icon('settings', 14)) : null);
       list.append(el);
       el.dataset.key = r.path;
     });
@@ -1237,7 +1377,7 @@ async function loadThreadList() {
     }
     box.append(h('div', { class: `th-item ${t.id === S.thread ? 'on' : ''} ${t.archived ? 'archived' : ''}`, style: { '--c': repo?.color || '#6aa5ff' }, onclick: () => selectThread(t.id), oncontextmenu: (e) => threadMenu(t, e) },
       h('div', { class: 'th-title' }, all ? logoEl(repo, 'sm') : null, h('span', { class: 't' }, t.title || 'Untitled thread'),
-        h('button', { class: 'ghost small th-del', title: 'Delete thread', onclick: (e) => { e.stopPropagation(); deleteThread(t); } }, '🗑')),
+        h('button', { class: 'ghost small th-del', title: 'Delete thread', onclick: (e) => { e.stopPropagation(); deleteThread(t); } }, icon('trash', 14))),
       h('div', { class: 'th-meta' }, [all ? (repo?.name || 'All repos') : '', `dev ${dev?.name || t.dev}`, `round ${t.round}`, t.archived ? 'closed' : 'open',
         new Date(t.updatedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })].filter(Boolean).join(' · ')),
       t.snippet && !t.titleMatch ? snip : null));
@@ -1253,12 +1393,11 @@ function renderUsage() {
   for (const a of S.agents) {
     const p = S.panes[a.id];
     if (!p) continue;
-    let box = $('.usage', p.el);
-    if (!box) { box = h('span', { class: 'usage' }); $('.pane-head .spacer', p.el).before(box); }
+    const box = $('.usage', p.el);
     box.innerHTML = '';
     const u = S.usage[a.id];
     if (!u) continue;
-    if (!u.available) { box.append(h('span', { class: 'u na', title: u.reason }, 'limits —')); continue; }
+    if (!u.available) { $('.pname', p.el).title = `${a.name} · ${u.reason}`; continue; }
     const fmt = (ts) => {
       if (!ts) return '';
       const mins = Math.max(0, Math.round((ts - Date.now()) / 60000));
@@ -1272,9 +1411,32 @@ function renderUsage() {
   }
 }
 
+function setSidebar(show) {
+  $('#main').classList.toggle('collapsed', !show);
+  $('#btn-sidebar').setAttribute('aria-expanded', show);
+  if (window.innerWidth > 760) localStorage.setItem('aw.collapsed', show ? '' : '1');
+}
+
+function shortcutDialog() {
+  const keys = [
+    ['Switch repository', '⌃⇧O'], ['New thread', '⌃⇧T'], ['Search threads', '⌃⇧H'],
+    ['Focus an agent', '⌥1 – ⌥9'], ['Toggle focus layout', '⌥0'], ['Toggle sidebar', '⌥B'],
+    ['Request review', '⌃⇧R'], ['Send reviews to dev', '⌃⇧F'],
+    ['Preview a file', '⌥ + click'], ['Copy selection', '⌘C'], ['Paste text or files', '⌘V'],
+    ['Confirm dialog', '⌘Enter'], ['Close dialog or viewer', 'Esc'],
+  ];
+  modal({ title: 'Keyboard shortcuts', body: h('div', { class: 'shortcuts' },
+    keys.map(([label, key]) => h('div', {}, label, h('kbd', {}, keyLabel(key))))), actions: [{ label: 'Done' }] });
+}
+
 function wireUi() {
+  for (const el of document.querySelectorAll('[data-icon]')) el.prepend(icon(el.dataset.icon));
+  setSidebar(window.innerWidth > 760 && localStorage.getItem('aw.collapsed') !== '1');
+  $('#btn-sidebar').onclick = () => setSidebar($('#main').classList.contains('collapsed'));
+  $('#btn-keys').onclick = shortcutDialog;
   for (const b of document.querySelectorAll('.tabs button[data-tab]')) {
     b.addEventListener('click', () => {
+      $('.sidebar-hint').classList.toggle('hidden', b.dataset.tab !== 'files');
       for (const x of document.querySelectorAll('.tabs button[data-tab]')) x.classList.toggle('active', x === b);
       for (const t of ['threads', 'files', 'changes']) $(`#tab-${t}`).classList.toggle('hidden', b.dataset.tab !== t);
       localStorage.setItem('aw.tab', b.dataset.tab);
@@ -1287,6 +1449,7 @@ function wireUi() {
   $('#btn-settings').onclick = settingsDialog;
   $('#repo-switch').onclick = openRepoMenu;
   document.addEventListener('mousedown', (e) => {
+    if (window.innerWidth <= 760 && e.target.closest('#workspace')) setSidebar(false);
     if (!e.target.closest('#repo-menu, #repo-switch')) $('#repo-menu').classList.add('hidden');
   });
   $('#thread-q').addEventListener('input', debounce(loadThreadList, 200));
@@ -1298,21 +1461,20 @@ function wireUi() {
   $('#btn-new-task').onclick = () => newThread();
   $('#viewer-close').onclick = closeViewer;
   $('#viewer-insert').onclick = () => viewerPath && insertPath(S.activeId, viewerPath);
+  $('#btn-schedules').onclick = (e) => { e.stopPropagation(); schedules.show(); };
   $('#jobs-head').onclick = () => {
     const c = $('#jobs').classList.toggle('collapsed');
-    $('#btn-jobs-toggle').textContent = c ? '▴' : '▾';
+    $('#btn-jobs-toggle').setAttribute('aria-expanded', !c);
   };
   const saveTitle = debounce(async () => {
-    const title = S.pendingTitle;
-    if (S.thread) await api('PATCH', `/api/threads/${S.thread}`, { title }).catch(() => {});
-    if (S.pendingTitle === title) S.pendingTitle = null;
+    if (S.pendingTitle != null && S.thread) await saveThreadTitle(S.thread, S.pendingTitle);
   }, 400);
   $('#task-title').addEventListener('input', (e) => { S.pendingTitle = e.target.value; saveTitle(); });
-  $('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') $('#modal').classList.add('hidden'); });
+  $('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') $('#modal').close(); });
   $('#preview-toggle').checked = localStorage.getItem('aw.preview') === '1';
   $('#preview-toggle').onchange = (e) => localStorage.setItem('aw.preview', e.target.checked ? '1' : '');
   $('#custom-line').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); guarded(S.loop.phase === 'reviewing' ? sendFeedback : requestReview); }
+    if (S.loop && e.key === 'Enter' && !e.shiftKey && !e.isComposing && !e.repeat) { e.preventDefault(); guarded(S.loop.phase === 'reviewing' ? sendFeedback : requestReview); }
   });
   if (localStorage.getItem('aw.focus')) toggleFocusLayout(true);
 
@@ -1323,7 +1485,7 @@ function wireUi() {
   rz.addEventListener('mousedown', (e) => {
     e.preventDefault();
     rz.classList.add('drag');
-    const move = (ev) => document.documentElement.style.setProperty('--sidebar-w', `${Math.max(180, Math.min(700, ev.clientX))}px`);
+    const move = (ev) => document.documentElement.style.setProperty('--sidebar-w', `${Math.max(230, Math.min(620, ev.clientX))}px`);
     const up = () => {
       rz.classList.remove('drag');
       localStorage.setItem('aw.sidebar', getComputedStyle(document.documentElement).getPropertyValue('--sidebar-w'));
@@ -1336,8 +1498,12 @@ function wireUi() {
 
   // Shortcuts. Captured before xterm so they work while a terminal has focus.
   window.addEventListener('keydown', (e) => {
+    if ($('#modal').open || e.isComposing) return;
+    if (e.altKey && !e.metaKey && !e.ctrlKey && e.code === 'KeyB') {
+      e.preventDefault(); e.stopPropagation(); $('#btn-sidebar').click(); return;
+    }
     if (e.key === 'Escape') {
-      if (!$('#modal').classList.contains('hidden')) { $('#modal').classList.add('hidden'); e.preventDefault(); return; }
+      if (!$('#repo-menu').classList.contains('hidden')) { $('#repo-menu').classList.add('hidden'); $('#repo-switch').focus(); e.preventDefault(); return; }
       if (!$('#viewer').classList.contains('hidden')) { closeViewer(); e.preventDefault(); return; }
     }
     if (e.altKey && !e.metaKey && !e.ctrlKey && /^Digit[0-9]$/.test(e.code)) {
@@ -1348,12 +1514,12 @@ function wireUi() {
       if (a) setActive(a.id);
       return;
     }
-    if (e.ctrlKey && e.shiftKey && !e.metaKey) {
+    if (e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && !e.repeat) {
       if (e.code === 'KeyR') { e.preventDefault(); e.stopPropagation(); guarded(requestReview); }
       if (e.code === 'KeyF') { e.preventDefault(); e.stopPropagation(); guarded(sendFeedback); }
       if (e.code === 'KeyO') { e.preventDefault(); e.stopPropagation(); openRepoMenu(); }
       if (e.code === 'KeyT') { e.preventDefault(); e.stopPropagation(); newThread(); }
-      if (e.code === 'KeyH') { e.preventDefault(); e.stopPropagation(); document.querySelector('.tabs button[data-tab="threads"]').click(); }
+      if (e.code === 'KeyH') { e.preventDefault(); e.stopPropagation(); setSidebar(true); $('.tabs button[data-tab="threads"]').click(); }
     }
   }, true);
 }

@@ -35,10 +35,16 @@ export class TerminalManager {
     return defaultShell();
   }
 
-  ensure(id, { command, cwd, cols = 100, rows = 30, name, transcript, env: extraEnv }) {
+  hasAgent(id) {
+    const term = this.terms.get(id);
+    return !!term?.command && !term.exited;
+  }
+
+  // Resolve the launch spec lazily. Reattaching must not allocate another Claude session id.
+  ensure(id, getSpec) {
     const existing = this.terms.get(id);
     if (existing && !existing.exited) return existing;
-    return this.start(id, { command, cwd, cols, rows, name, transcript, env: extraEnv });
+    return this.start(id, getSpec());
   }
 
   start(id, { command, cwd, cols = 100, rows = 30, name, transcript, env: extraEnv = {} }) {
@@ -53,7 +59,7 @@ export class TerminalManager {
     const shell = this.shell();
     const dir = cwd && fs.existsSync(cwd) ? cwd : os.homedir();
     // Run the agent CLI inside an interactive login shell so PATH, nvm, aliases etc. match
-    // the user's normal terminal. When the CLI exits you are left at a shell prompt.
+    // the user's normal terminal.
     const args = terminalArgs(command ? agentLaunchScript(command, name || id) : '');
     const env = cleanEnv(extraEnv);
     const proc = pty.spawn(shell, args, { name: 'xterm-256color', cols, rows, cwd: dir, env });
@@ -68,6 +74,7 @@ export class TerminalManager {
     });
     proc.onExit(({ exitCode }) => {
       term.exited = true;
+      term.exitCode = exitCode;
       for (const c of term.clients) if (c.readyState === 1) c.send(JSON.stringify({ type: 'exit', id, exitCode }));
     });
     this.terms.set(id, term);
@@ -82,7 +89,7 @@ export class TerminalManager {
     // recreate its "output since the prompt" marker after a page reload.
     const start = t.total - t.buffer.length;
     const markOffset = t.mark != null && t.mark >= start ? t.mark - start : null;
-    ws.send(JSON.stringify({ type: 'replay', id, data: t.buffer, exited: t.exited, markOffset }));
+    ws.send(JSON.stringify({ type: 'replay', id, data: t.buffer, exited: t.exited, exitCode: t.exitCode, shellOnly: !t.command, cwd: t.cwd, markOffset }));
   }
 
   detach(ws) {
@@ -105,7 +112,7 @@ export class TerminalManager {
     if (submit) {
       // TUIs need a moment to absorb a large paste before Enter is treated as "send".
       const delay = Math.min(1500, 250 + clean.length / 20);
-      setTimeout(() => this.write(id, '\r'), delay);
+      setTimeout(() => { if (this.terms.get(id) === t) this.write(id, '\r'); }, delay);
     }
     return true;
   }
@@ -122,6 +129,7 @@ export class TerminalManager {
     const t = this.terms.get(id);
     if (!t) return;
     this.flush(t);
+    t.clients.clear();
     try { t.proc.kill(); } catch {}
     this.terms.delete(id);
   }

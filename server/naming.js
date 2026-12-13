@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { programName, splitCommand } from './command.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,14 +16,14 @@ const v = (name) => (IS_WIN ? `$env:${name}` : `"$${name}"`);
 /** One-shot command per CLI. The prompt is passed in the AW_PROMPT env var to avoid quoting issues. */
 function headlessCommand(agent, outFile) {
   if (agent.nameCommand) return agent.nameCommand.replace('{prompt}', v('AW_PROMPT'));
-  const prog = String(agent.command).trim().split(/\s+/)[0];
+  const { token: prog } = splitCommand(agent.command);
   switch (kindOf(agent.command)) {
     case 'claude': return `${prog} -p --model haiku ${v('AW_PROMPT')}`;
     case 'codex': return `${prog} exec --skip-git-repo-check --output-last-message ${IS_WIN ? psQuote(outFile) : shQuote(outFile)} ${v('AW_PROMPT')}`;
     case 'agy': return `${prog} -p ${v('AW_PROMPT')}`;
     case 'gemini': return `${prog} -p ${v('AW_PROMPT')}`;
     default:
-      if (/^(copilot|opencode)$/.test(path.basename(prog))) return path.basename(prog) === 'opencode' ? `${prog} run ${v('AW_PROMPT')}` : `${prog} -p ${v('AW_PROMPT')}`;
+      if (/^(copilot|opencode)$/.test(programName(prog))) return programName(prog) === 'opencode' ? `${prog} run ${v('AW_PROMPT')}` : `${prog} -p ${v('AW_PROMPT')}`;
       return '';
   }
 }

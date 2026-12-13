@@ -1,3 +1,4 @@
+import { splitCommand } from './command.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -51,8 +52,8 @@ function codexRolloutExists(file) {
 
 /** Insert words right after the program name of a command line. */
 function afterProgram(command, words) {
-  const m = String(command).trim().match(/^(\S+)(.*)$/s);
-  return m ? `${m[1]} ${words}${m[2]}` : command;
+  const { token, rest } = splitCommand(command);
+  return token ? token + ' ' + words + rest : command;
 }
 
 /**
@@ -118,40 +119,61 @@ async function descendants(rootPids) {
 const ROLLOUT_ID = /rollout-[\dT:-]+-([0-9a-f-]{36})\.jsonl$/i;
 
 function firstLine(file) {
+  const fd = fs.openSync(file, 'r');
   try {
-    const fd = fs.openSync(file, 'r');
-    const buf = Buffer.alloc(16384);
-    const n = fs.readSync(fd, buf, 0, buf.length, 0);
-    fs.closeSync(fd);
-    return JSON.parse(buf.subarray(0, n).toString('utf8').split('\n')[0]);
-  } catch {
-    return null;
-  }
+    // Session metadata may include a large base prompt. Stop at the first newline.
+    const buf = Buffer.allocUnsafe(512 * 1024);
+    let offset = 0;
+    while (offset < buf.length) {
+      const n = fs.readSync(fd, buf, offset, Math.min(16384, buf.length - offset), offset);
+      if (!n) break;
+      const end = buf.subarray(offset, offset + n).indexOf(10);
+      if (end !== -1) return JSON.parse(buf.toString('utf8', 0, offset + end));
+      offset += n;
+    }
+    return JSON.parse(buf.toString('utf8', 0, offset));
+  } finally { fs.closeSync(fd); }
 }
 
-/** Fallback when lsof isn't available: a rollout started after the pane, in the pane's folder, not claimed by another pane. */
-function matchByCwd(panes) {
+function folderKey(dir) {
+  if (!dir || typeof dir !== 'string') return '';
+  // Windows CLI metadata can have different casing, slashes or the extended-length prefix.
+  return path.win32.isAbsolute(dir) && !dir.startsWith('/')
+    ? path.win32.toNamespacedPath(dir).toLowerCase()
+    : dir;
+}
+
+/** Fallback without lsof. Only pair a new rollout if the match is unique in both directions. */
+export function matchByCwd(panes) {
+  const claimed = new Set();
+  const waiting = [];
+  for (const pane of panes) {
+    const saved = readPaneSession(pane.termId);
+    if (saved?.codex && codexRolloutExists(saved.codexFile)) claimed.add(saved.codex);
+    else if (!pane.found) waiting.push({ ...pane, folder: folderKey(pane.cwd), matches: [] });
+  }
+  if (!waiting.length) return;
   const root = path.join(process.env.CODEX_HOME || path.join(home, '.codex'), 'sessions');
   const d = new Date();
   const dayDir = path.join(root, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
-  let files = [];
-  try { files = fs.readdirSync(dayDir).filter((f) => ROLLOUT_ID.test(f)).map((f) => path.join(dayDir, f)); } catch { return; }
-  const claimed = new Set(panes.map((p) => readPaneSession(p.termId)?.codex).filter(Boolean));
-  for (const pane of panes) {
-    if (readPaneSession(pane.termId)?.codex && pane.knownSinceStart) continue;
-    const cands = files.filter((f) => {
-      const id = f.match(ROLLOUT_ID)[1];
-      if (claimed.has(id)) return false;
-      const st = fs.statSync(f);
-      if (st.birthtimeMs < pane.startedAt - 2000 && st.ctimeMs < pane.startedAt - 2000) return false;
-      const meta = firstLine(f);
-      return meta?.payload?.cwd === pane.cwd;
-    });
-    if (cands.length === 1) {
-      const id = cands[0].match(ROLLOUT_ID)[1];
-      claimed.add(id);
-      writePaneSession(pane.termId, { codex: id, codexFile: cands[0] });
-    }
+  let files;
+  try { files = fs.readdirSync(dayDir); } catch { return; }
+  for (const name of files) {
+    const id = name.match(ROLLOUT_ID)?.[1];
+    if (!id || claimed.has(id)) continue;
+    const file = path.join(dayDir, name);
+    try {
+      const stat = fs.statSync(file);
+      const created = stat.birthtimeMs || stat.ctimeMs;
+      const candidates = waiting.filter((p) => created >= p.startedAt - 2000);
+      if (!candidates.length) continue;
+      const folder = folderKey(firstLine(file)?.payload?.cwd);
+      const matches = candidates.filter((p) => folder && folder === p.folder);
+      for (const pane of matches) pane.matches.push(matches.length === 1 ? { codex: id, codexFile: file } : null);
+    } catch { /* The CLI may still be writing metadata. Retry on the next scan. */ }
+  }
+  for (const pane of waiting) {
+    if (pane.matches.length === 1 && pane.matches[0]) writePaneSession(pane.termId, pane.matches[0]);
   }
 }
 
@@ -178,8 +200,7 @@ export async function scanCodexSessions(panes) {
       }
     }
   }
-  const missing = panes.filter((p) => !p.found);
-  if (missing.length) matchByCwd(missing);
+  if (panes.some((p) => !p.found)) matchByCwd(panes);
 }
 
 // ---- Agents without session ids: remember which thread used each one last.

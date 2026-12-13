@@ -117,3 +117,62 @@ test('thread titles from a headless run', async () => {
   assert.ok(looksLikeError('Not logged in · Please run /login'));
   assert.ok(!looksLikeError('Add request logging'));
 });
+
+test('Windows CLI paths retain spaces, arguments and agent identity through resume', async () => {
+  const { splitCommand } = await import('../server/command.js');
+  const { kindOf } = await import('../server/usage.js');
+  const { resumeCommand, writePaneSession } = await import('../server/sessions.js');
+  const file = String.raw`C:\Program Files\O'Brien\Codex.CMD`;
+  const flags = ' --model "my model"';
+  const command = `"${file}"${flags}`;
+  assert.deepEqual(splitCommand(command), { token: `"${file}"`, program: file, rest: flags });
+  assert.equal(splitCommand(file + flags).program, file);
+  assert.equal(splitCommand(String.raw`'C:\O''Brien\agent.exe' -v`).program, String.raw`C:\O'Brien\agent.exe`);
+  assert.equal(kindOf(command), 'codex');
+  assert.equal(kindOf(String.raw`'C:\User Tools\Claude.exe' --debug`), 'claude');
+  assert.equal(kindOf('agy.cmd'), 'agy');
+  assert.equal(kindOf('node codex.js'), 'other');
+  const rollout = path.join(home, 'sample.jsonl');
+  fs.writeFileSync(rollout, '{}');
+  writePaneSession('win|codex', { codex: 'abc-123', codexFile: rollout });
+  assert.equal(resumeCommand({ command }, 'win|codex').command, `"${file}" resume abc-123${flags}`);
+});
+
+test('folder picker preserves drive roots and Unicode, including multiple selections', async () => {
+  const { split } = await import('../server/picker.js');
+  assert.deepEqual(split('C:\\\r\nD:\\My projects\\München\\\r\n\\\\host\\share\\app\r\n'), [
+    'C:\\', 'D:\\My projects\\München', '\\\\host\\share\\app',
+  ]);
+  assert.deepEqual(split('/\n/tmp/one/\n'), ['/', '/tmp/one']);
+  assert.deepEqual(split(''), []);
+});
+
+test('Windows session matching handles large metadata, path variants and competing panes', async () => {
+  const { matchByCwd, readPaneSession } = await import('../server/sessions.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-sessions-'));
+  const d = new Date();
+  const dir = path.join(root, 'sessions', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
+  fs.mkdirSync(dir, { recursive: true });
+  const old = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = root;
+  try {
+    const pane = { termId: 'w1|codex', cwd: 'C:/Projects/App', startedAt: Date.now() };
+    const second = { ...pane, termId: 'w2|codex' };
+    const add = (id) => fs.writeFileSync(path.join(dir, `rollout-2026-03-03T13-22-10-${id}.jsonl`),
+      JSON.stringify({ payload: { cwd: String.raw`\\?\c:\projects\app`, prompt: 'a'.repeat(50000) } }) + '\n{}\n');
+    const one = '01000000-0000-0000-0000-000000000001';
+    const two = '01000000-0000-0000-0000-000000000002';
+    add(one);
+    matchByCwd([pane, second]);
+    assert.equal(readPaneSession(pane.termId), null);
+    matchByCwd([pane]);
+    assert.equal(readPaneSession(pane.termId).codex, one);
+    add(two);
+    matchByCwd([pane, second]);
+    assert.equal(readPaneSession(pane.termId).codex, one);
+    assert.equal(readPaneSession(second.termId).codex, two);
+  } finally {
+    if (old === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = old;
+  }
+});

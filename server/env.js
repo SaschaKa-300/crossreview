@@ -1,3 +1,4 @@
+import { splitCommand } from './command.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,23 +39,24 @@ export function cleanEnv(extra = {}) {
 
 function onWinPath(exe) {
   for (const dir of (process.env.PATH || '').split(';')) {
-    if (dir && fs.existsSync(path.join(dir, exe))) return path.join(dir, exe);
+    const folder = dir.trim().replace(/^"|"$/g, '');
+    if (path.isAbsolute(folder) && isExec(path.join(folder, exe))) return path.join(folder, exe);
   }
   return '';
 }
 
 let winShell;
 export function defaultShell() {
-  if (IS_WIN) return (winShell ||= onWinPath('pwsh.exe') || 'powershell.exe');
+  if (IS_WIN) return (winShell ||= onWinPath('pwsh.exe') || path.join(process.env.SystemRoot || 'C:/Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe'));
   if (process.env.SHELL) return process.env.SHELL;
   return os.platform() === 'darwin' ? '/bin/zsh' : '/bin/bash';
 }
 
-/** Arguments for an interactive terminal that runs `script` first and then stays open. */
+// A finished CLI must not leave a shell ready to execute the next review prompt.
+// A plain shell is an explicit pane action.
 export function terminalArgs(script) {
-  const shell = defaultShell();
-  if (IS_WIN) return script ? ['-NoLogo', '-NoExit', '-Command', script] : ['-NoLogo'];
-  return script ? ['-l', '-i', '-c', `${script}; exec ${shell} -l -i`] : ['-l', '-i'];
+  if (IS_WIN) return script ? ['-NoLogo', '-Command', script] : ['-NoLogo'];
+  return script ? ['-l', '-i', '-c', script] : ['-l', '-i'];
 }
 
 /** Arguments to run one command non-interactively (push, deploy, commit). */
@@ -64,7 +66,7 @@ export function jobArgs(command) {
 }
 
 export const COMMIT_COMMAND = IS_WIN
-  ? 'git add -A; if ($?) { git commit -m $env:AW_COMMIT_MSG }'
+  ? 'git add -A → git commit'
   : 'git add -A && git commit -m "$AW_COMMIT_MSG"';
 
 /** Variables that mean the server was started from inside another agent session. */
@@ -129,8 +131,8 @@ function candidates(name) {
 }
 
 function isExec(p) {
-  if (IS_WIN) return fs.existsSync(p);
   try {
+    if (IS_WIN) return fs.statSync(p).isFile();
     fs.accessSync(p, fs.constants.X_OK);
     return fs.statSync(p).isFile();
   } catch {
@@ -142,10 +144,10 @@ function isExec(p) {
 export function loginWhich(name) {
   const shell = defaultShell();
   const args = IS_WIN
-    ? ['-NoLogo', '-NonInteractive', '-Command', `(Get-Command ${psQuote(name)} -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source`]
+    ? ['-NoLogo', '-NonInteractive', '-Command', `[Console]::OutputEncoding = [Text.Encoding]::UTF8; (Get-Command ${psQuote(name)} -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source`]
     : ['-l', '-i', '-c', `command -v -- ${shQuote(name)}`];
   return new Promise((resolve) => {
-    execFile(shell, args, { env: cleanEnv(), timeout: 15000 }, (err, stdout) => {
+    execFile(shell, args, { env: cleanEnv(), timeout: 15000, windowsHide: true }, (err, stdout) => {
       const line = (stdout || '').trim().split(/\r?\n/).pop()?.trim() || '';
       resolve(!err && line ? line : '');
     });
@@ -155,6 +157,11 @@ export function loginWhich(name) {
 export const shQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 export const psQuote = (s) => `'${String(s).replace(/'/g, "''")}'`;
 
+function explicitPath(program) {
+  if (/^~[\\/]/.test(program)) return path.join(home, program.slice(2));
+  return program;
+}
+
 const cache = new Map();
 
 /**
@@ -162,12 +169,10 @@ const cache = new Map();
  * otherwise known install locations are searched and the program is replaced by its full path.
  */
 export async function resolveCommand(command) {
-  const m = String(command || '').trim().match(/^(\S+)(.*)$/s);
-  if (!m) return { command: '', found: false, program: '' };
-  const [, program, rest] = m;
+  const { program, rest } = splitCommand(command);
+  if (!program) return { command: '', found: false, program: '' };
   if (program.includes('/') || program.includes('\\')) {
-    const raw = program.replace(/^['"]|['"]$/g, '');
-    const abs = raw.startsWith('~/') ? path.join(home, raw.slice(2)) : raw;
+    const abs = explicitPath(program);
     return { command: (IS_WIN ? psQuote(abs) : shQuote(abs)) + rest, program: abs, found: isExec(abs), via: 'path' };
   }
   if (cache.has(command)) return cache.get(command);
@@ -193,24 +198,29 @@ export function clearResolveCache() {
  * else from a known install location, else explain what is missing. Synchronous, so the
  * terminal starts immediately.
  */
-export function agentLaunchScript(command, name = command) {
-  const m = String(command || '').trim().match(/^(\S+)(.*)$/s);
-  if (!m) return '';
-  const [, program, rest] = m;
-  if (program.includes('/') || program.includes('\\')) return IS_WIN ? `& ${/^['"]/.test(program) ? command : psQuote(program) + rest}` : command;
+export function agentLaunchScript(command, name = command, pipeInput = false) {
+  const { program, rest } = splitCommand(command);
+  if (!program) return '';
+  const pipe = IS_WIN && pipeInput
+    ? '[Console]::InputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new($false); [Console]::In.ReadToEnd() | '
+    : '';
+  if (/[\\/]/.test(program)) {
+    const file = explicitPath(program);
+    return IS_WIN ? pipe + '& ' + psQuote(file) + rest : shQuote(file) + rest;
+  }
   const hit = candidates(program).find(isExec);
   if (IS_WIN) {
     // Only look for programs (.exe/.cmd/.bat), not .ps1 shims: npm installs both, and the .ps1 one
     // fails on machines whose execution policy blocks scripts (the default on Windows clients).
     const msg = `"${program}" was not found on PATH or in the usual install folders. Install it, or set the full path for ${name} in Settings, then press the restart button.`;
     const find = `$aw = Get-Command ${psQuote(program)} -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1`;
-    return `${find}; if ($aw) { & $aw.Source${rest} } ${hit ? `else { & ${psQuote(hit)}${rest} }` : `else { Write-Host ${psQuote(msg)} -ForegroundColor Yellow }`}`;
+    return `${find}; if ($aw) { ${pipe}& $aw.Source${rest} } ${hit ? `else { ${pipe}& ${psQuote(hit)}${rest} }` : `else { Write-Host ${psQuote(msg)} -ForegroundColor Yellow; exit 127 }`}`;
   }
   const missing = [
     `printf '\\n\\033[33m%s\\033[0m\\n' ${shQuote(`"${program}" was not found on your shell PATH or in the usual install folders.`)}`,
     `printf '%s\\n\\n' ${shQuote(`Install it, or set the full path for ${name} in Settings (for example /opt/homebrew/bin/${program}). Then press ↻.`)}`,
   ].join('; ');
-  return `if command -v ${shQuote(program)} >/dev/null 2>&1; then ${command}; ${hit ? `else ${shQuote(hit)}${rest};` : `else ${missing};`} fi`;
+  return `if command -v ${shQuote(program)} >/dev/null 2>&1; then ${command}; ${hit ? `else ${shQuote(hit)}${rest};` : `else ${missing}; exit 127;`} fi`;
 }
 
 export function candidatesFor(name) {

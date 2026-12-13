@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { splitCommand } from './command.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,8 +10,9 @@ import { WebSocketServer } from 'ws';
 import { loadConfig, saveConfig, resolveRepos, expandHome, CONFIG_PATH, CONFIG_DIR, DEFAULT_PROMPTS, AGENT_PRESETS, activeAgents } from './config.js';
 import { TerminalManager } from './pty.js';
 import { repoStatus, fileDiff, isInside } from './git.js';
+import { Scheduler, previewCron } from './scheduler.js';
 import { JobRunner } from './jobs.js';
-import { COMMIT_COMMAND, resolveCommand, clearResolveCache, candidatesFor, inheritedAgentVars, summarizeVars, loginWhich } from './env.js';
+import { defaultShell, COMMIT_COMMAND, resolveCommand, clearResolveCache, candidatesFor, inheritedAgentVars, summarizeVars, loginWhich } from './env.js';
 import { usageFor, kindOf, claudeLaunchExtras } from './usage.js';
 import { pickFolders } from './picker.js';
 import { nameThread } from './naming.js';
@@ -87,7 +89,7 @@ function launchSpec(agent, ws, shellOnly = false) {
 // Codex doesn't tell us its session id, so look at which session file each codex pane has open.
 setInterval(() => {
   const panes = terms.status()
-    .filter((t) => !t.exited && kindOf(agentById(parseTermId(t.id).agentId)?.command) === 'codex')
+    .filter((t) => !t.exited && t.command && kindOf(t.command) === 'codex')
     .map((t) => ({ termId: t.id, pid: t.pid, cwd: t.cwd, startedAt: t.startedAt }));
   scanCodexSessions(panes).catch(() => {});
 }, 10000).unref();
@@ -138,7 +140,14 @@ async function maybeAutoName(t) {
   broadcast({ type: 'thread', thread: t });
 }
 function ensureAgent(ws, agentId, size = {}) {
-  return terms.ensure(termId(ws, agentId), { ...launchSpec(agentById(agentId), ws), ...size });
+  const id = termId(ws, agentId);
+  return terms.ensure(id, () => ({ ...launchSpec(agentById(agentId), ws), ...size }));
+}
+function requireAgent(ws, agentId) {
+  const agent = agentById(agentId);
+  if (!agent || agent.enabled === false || !terms.hasAgent(termId(ws, agentId))) {
+    throw new Error(`Start ${agent?.name || agentId} in its pane before sending a prompt.`);
+  }
 }
 const agentById = (id) => cfg.agents.find((a) => a.id === id);
 const allowedRoots = () => [workspaceRoot(), ...repos().map((r) => r.path)];
@@ -159,13 +168,15 @@ app.use((req, res, next) => {
   if (req.method !== 'GET' && req.headers['x-workbench'] !== '1') return res.status(403).send('Missing header');
   next();
 });
+// Even JSON attachments are files. Preserve their bytes instead of parsing them as an API body.
+app.use('/api/attachment', express.raw({ type: () => true, limit: '50mb' }));
 app.use(express.json({ limit: '5mb' }));
 app.use(express.static(path.join(ROOT, 'public')));
 app.use('/vendor/xterm', express.static(path.join(ROOT, 'node_modules/@xterm/xterm')));
 app.use('/vendor/addon-fit', express.static(path.join(ROOT, 'node_modules/@xterm/addon-fit')));
 app.use('/vendor/addon-web-links', express.static(path.join(ROOT, 'node_modules/@xterm/addon-web-links')));
 
-const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => res.status(400).json({ error: e.message }));
+const wrap = (fn) => (req, res) => Promise.resolve().then(() => fn(req, res)).catch((e) => res.status(400).json({ error: e.message }));
 
 app.get('/api/state', wrap((req, res) => {
   // `t` selects the thread whose agents' working folders are reported; falls back to all repos.
@@ -178,6 +189,7 @@ app.get('/api/state', wrap((req, res) => {
     home: os.homedir(),
     sep: path.sep,
     platform: process.platform,
+    shell: defaultShell(),
     configPath: CONFIG_PATH,
     defaultPrompts: DEFAULT_PROMPTS,
     workspaceRoot: workspaceRoot(),
@@ -216,19 +228,21 @@ const repoEntry = (p) => {
 };
 
 app.post('/api/repos', wrap((req, res) => {
-  const p = path.resolve(expandHome(String(req.body.path || '')));
-  if (!fs.existsSync(p)) throw new Error(`No such folder: ${p}`);
+  const raw = String(req.body.path || '').trim().replace(/^"(.*)"$/, '$1');
+  if (!raw) throw new Error('Enter a folder path or browse for a folder.');
+  const p = path.resolve(expandHome(raw));
+  if (!safeIsDir(p)) throw new Error(`No such folder: ${p}`);
   const e = repoEntry(p);
   delete e.hidden;
   if (req.body.name) e.name = req.body.name;
   saveConfig(cfg);
   broadcast({ type: 'config-changed' });
-  res.json({ ok: true });
+  res.json({ ok: true, path: p });
 }));
 
 // Native Finder / Explorer folder picker.
 app.post('/api/pick-folder', wrap(async (req, res) => {
-  const paths = await pickFolders({ prompt: req.body.prompt || 'Choose a folder', multiple: !!req.body.multiple, start: req.body.start || workspaceRoot() });
+  const paths = await pickFolders({ prompt: req.body.prompt || 'Choose a folder', multiple: !!req.body.multiple, start: expandHome(req.body.start) || workspaceRoot() });
   res.json({ paths });
 }));
 
@@ -236,7 +250,7 @@ app.post('/api/repos/many', wrap((req, res) => {
   const added = [];
   for (const raw of req.body.paths || []) {
     const p = path.resolve(expandHome(String(raw)));
-    if (!fs.existsSync(p)) continue;
+    if (!safeIsDir(p)) continue;
     const e = repoEntry(p);
     delete e.hidden;
     added.push(p);
@@ -427,6 +441,7 @@ app.post('/api/terminal/restart', wrap((req, res) => {
   const { key, agentId } = parseTermId(req.body.id);
   const ws = ctxFor(key);
   const agent = agentById(agentId);
+  if (!agent || agent.enabled === false) throw new Error('Agent is disabled or missing');
   const bare = req.body?.shellOnly;
   const t = terms.start(termId(ws, agentId), { ...launchSpec(agent, ws, bare), cols: req.body?.cols, rows: req.body?.rows });
   for (const c of req.body.watchers === false ? [] : clients) if (c.watching?.has(t.id)) terms.attach(t.id, c);
@@ -438,7 +453,7 @@ app.post('/api/terminal/restart', wrap((req, res) => {
 const ATTACH = path.join(CONFIG_DIR, 'attachments');
 const attachDir = (threadId) => path.join(ATTACH, String(threadId).replace(/[^\w-]/g, '_'));
 const EXT = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'image/webp': '.webp', 'image/bmp': '.bmp', 'image/svg+xml': '.svg', 'application/pdf': '.pdf' };
-app.post('/api/attachment', express.raw({ type: () => true, limit: '50mb' }), wrap((req, res) => {
+app.post('/api/attachment', wrap((req, res) => {
   const id = String(req.query.id || '');
   const { key } = parseTermId(id);
   if (!threads[key]) throw new Error('Unknown thread');
@@ -480,8 +495,8 @@ app.post('/api/loop/review', wrap(async (req, res) => {
     fileCount = r.fileCount;
   }
   if (req.body.preview) return res.json({ prompts, fileCount });
+  for (const id of reviewers) requireAgent(ws, id);
   for (const id of reviewers) {
-    ensureAgent(ws, id);
     // Remove a stale review file from an earlier attempt at the same round.
     const st = reviewStatus(cfg, loop)[id];
     if (st?.ready) fs.rmSync(st.path, { force: true });
@@ -504,7 +519,7 @@ app.post('/api/loop/feedback', wrap(async (req, res) => {
   if (req.body.preview) return res.json({ prompt, used });
   if (!used.length && !req.body.text) throw new Error('No reviews found yet. Wait for the reviewers to finish, or grab their output from the terminal.');
   const text = req.body.text || prompt;
-  ensureAgent(ws, loop.dev);
+  requireAgent(ws, loop.dev);
   terms.paste(termId(ws, loop.dev), text, cfg.autoSubmit);
   noteInput(termId(ws, loop.dev));
   countMessage(ws.key);
@@ -515,6 +530,27 @@ app.post('/api/loop/feedback', wrap(async (req, res) => {
   res.json({ ok: true, prompt: text });
 }));
 
+// ---- Recurring commands and independent agent runs
+const scheduler = new Scheduler({
+  file: path.join(CONFIG_DIR, 'schedules.json'), jobs, repos, agents: () => activeAgents(cfg),
+  notify: () => broadcast({ type: 'schedules-changed' }),
+});
+app.get('/api/schedules', wrap((req, res) => res.json(scheduler.snapshot())));
+app.post('/api/schedules/preview', wrap((req, res) => {
+  res.json({ times: previewCron(req.body.cron, Date.now(), scheduler.zone) });
+}));
+app.post('/api/schedules', wrap((req, res) => res.json(scheduler.saveSchedule(req.body))));
+app.put('/api/schedules/:id', wrap((req, res) => res.json(scheduler.saveSchedule(req.body, req.params.id))));
+app.patch('/api/schedules/:id', wrap((req, res) => {
+  scheduler.enable(req.params.id, req.body.enabled);
+  res.json({ ok: true });
+}));
+app.delete('/api/schedules/:id', wrap((req, res) => {
+  scheduler.remove(req.params.id);
+  res.json({ ok: true });
+}));
+app.post('/api/schedules/:id/run', wrap((req, res) => res.json({ id: scheduler.run(req.params.id) })));
+
 // ---- Push / deploy / commit
 app.post('/api/jobs', wrap((req, res) => {
   const repo = repos().find((r) => r.path === req.body.repo);
@@ -524,7 +560,7 @@ app.post('/api/jobs', wrap((req, res) => {
   if (kind === 'commit') {
     const msg = String(req.body.message || '').trim();
     if (!msg) throw new Error('Commit message is empty');
-    job = jobs.run({ title: `commit · ${repo.name}`, cwd: repo.path, command: COMMIT_COMMAND, env: { AW_COMMIT_MSG: msg } });
+    job = jobs.run({ title: `commit · ${repo.name}`, cwd: repo.path, command: COMMIT_COMMAND, commitMessage: msg });
   } else if (kind === 'push' || kind === 'deploy') {
     const command = repo[kind];
     if (!command) throw new Error(`No ${kind} command configured for ${repo.name}. Set one in the repo settings.`);
@@ -544,11 +580,11 @@ app.get('/api/doctor', wrap(async (req, res) => {
   clearResolveCache();
   const agents = await Promise.all(cfg.agents.map(async (a) => {
     const r = await resolveCommand(a.command);
-    const program = String(a.command || '').trim().split(/\s+/)[0];
-    return { id: a.id, name: a.name, command: a.command, ...r, alternatives: program.includes('/') ? [] : candidatesFor(program) };
+    const { program, rest } = splitCommand(a.command);
+    return { ...r, id: a.id, name: a.name, command: a.command, rest, alternatives: /[\\/]/.test(program) ? [] : candidatesFor(program) };
   }));
   const git = await loginWhich('git');
-  res.json({ agents, git, inheritedVars: inheritedAgentVars(), inheritedSummary: summarizeVars(inheritedAgentVars()), shell: process.env.SHELL || '' });
+  res.json({ agents, git, inheritedVars: inheritedAgentVars(), inheritedSummary: summarizeVars(inheritedAgentVars()), shell: defaultShell() });
 }));
 
 app.get('/api/running', (req, res) => res.json(runningByThread()));
@@ -579,8 +615,15 @@ wss.on('connection', (ws) => {
         let ctx;
         try { ctx = ctxFor(key); } catch { return; }
         if (ctx.thread.archived) { ctx.thread.archived = false; persistLoop(ctx); }
-        ensureAgent(ctx, agentId, { cols: msg.cols, rows: msg.rows });
+        const agent = agentById(agentId);
+        if (!agent || agent.enabled === false) return;
         (ws.watching ||= new Set()).add(msg.id);
+        try {
+          ensureAgent(ctx, agentId, { cols: msg.cols, rows: msg.rows });
+        } catch (e) {
+          ws.send(JSON.stringify({ type: 'exit', id: msg.id, error: e.message }));
+          return;
+        }
         terms.attach(msg.id, ws);
         terms.resize(msg.id, msg.cols, msg.rows);
         break;
@@ -615,18 +658,27 @@ server.on('error', async (err) => {
   if (err.code !== 'EADDRINUSE') throw err;
   // Already running (e.g. the start script was double-clicked twice): just open it.
   const url = `http://127.0.0.1:${PORT}`;
-  const ours = await fetch(`${url}/api/state`).then((r) => r.ok).catch(() => false);
+  const ours = await fetch(`${url}/api/state`, { signal: AbortSignal.timeout(2500), redirect: 'error' })
+    .then(async (r) => {
+      if (!r.ok) return false;
+      const state = await r.json();
+      return !!state.configPath && Array.isArray(state.agents) && Array.isArray(state.repos);
+    }).catch(() => false);
   if (ours) {
     console.log(`\n  Crossreview is already running at ${url}\n`);
     if (process.argv.includes('--open')) openBrowser(url);
     setTimeout(() => process.exit(0), 1500);
   } else {
-    console.error(`\n  Port ${PORT} is in use by another program. Start with PORT=4778 (or set "port" in ${CONFIG_PATH}).\n`);
+    console.error(`\n  Port ${PORT} is in use by another program. Choose another "port" in ${CONFIG_PATH} and restart Crossreview.\n`);
     process.exit(1);
   }
 });
 
 server.listen(PORT, HOST, () => {
+  scheduler.start();
+  setInterval(() => {
+    try { scheduler.tick(); } catch (e) { console.error('Scheduler:', e.message); }
+  }, 2000).unref();
   console.log(`\n  Crossreview running at http://localhost:${PORT}\n  Config: ${CONFIG_PATH}\n`);
   const leaked = inheritedAgentVars();
   if (leaked.length) {

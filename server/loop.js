@@ -65,7 +65,7 @@ export function workDir(cfg, loop) {
   const exclude = path.join(root, '.git', 'info', 'exclude');
   if (fs.existsSync(path.dirname(exclude))) {
     const cur = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
-    if (!cur.split('\n').includes('.workbench/')) fs.appendFileSync(exclude, (cur.endsWith('\n') || !cur ? '' : '\n') + '.workbench/\n');
+    if (!cur.split(/\r?\n/).includes('.workbench/')) fs.appendFileSync(exclude, (cur.endsWith('\n') || !cur ? '' : '\n') + '.workbench/\n');
   }
   return dir;
 }

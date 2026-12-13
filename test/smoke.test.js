@@ -13,17 +13,17 @@ test('a terminal runs a command through the platform shell', async () => {
   const { TerminalManager } = await import('../server/pty.js');
   const terms = new TerminalManager();
   const out = await new Promise((resolve, reject) => {
-    const t = terms.start('smoke|a', { command: 'echo workbench-ok', cwd: os.tmpdir(), name: 'smoke' });
+    const t = terms.start('smoke|a', { command: `"${process.execPath}" --version`, cwd: os.tmpdir(), name: 'smoke' });
     let buf = '';
     const timer = setTimeout(() => reject(new Error(`no output, got: ${JSON.stringify(buf.slice(-500))}`)), 20000);
     t.proc.onData((d) => {
       buf += d;
-      if (/workbench-ok/.test(buf.replace(/echo workbench-ok/g, ''))) { clearTimeout(timer); resolve(buf); }
+      if (buf.includes(process.version)) { clearTimeout(timer); resolve(buf); }
     });
   });
   terms.killAll();
   clearInterval(terms.flusher);
-  assert.match(out, /workbench-ok/);
+  assert.ok(out.includes(process.version));
 });
 
 test('server starts and serves state', async () => {
@@ -48,4 +48,16 @@ test('server starts and serves state', async () => {
   } finally {
     child.kill();
   }
+});
+
+test('missing CLI exits cleanly and cannot receive prompts', { timeout: 20000 }, async (t) => {
+  const { TerminalManager } = await import('../server/pty.js');
+  const terms = new TerminalManager();
+  t.after(() => { terms.killAll(); clearInterval(terms.flusher); });
+  const id = 'missing|agent';
+  const pane = terms.start(id, { command: 'crossreview-missing-cli-example', cwd: os.tmpdir() });
+  const code = await new Promise((resolve) => pane.proc.onExit(({ exitCode }) => resolve(exitCode)));
+  assert.equal(code, 127);
+  assert.equal(terms.hasAgent(id), false);
+  assert.equal(terms.paste(id, 'review text', true), false);
 });

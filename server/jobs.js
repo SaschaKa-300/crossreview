@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { cleanEnv, defaultShell, jobArgs } from './env.js';
+import { IS_WIN, cleanEnv, defaultShell, jobArgs } from './env.js';
 
 /** Runs push / deploy / commit commands in a repo and streams output to all clients. */
 export class JobRunner {
@@ -9,33 +9,44 @@ export class JobRunner {
     this.seq = 0;
   }
 
-  run({ title, cwd, command, args, env = {} }) {
-    const fullEnv = cleanEnv(env);
+  run({ title, cwd, command, commitMessage, input, displayCommand = command, onFinish }) {
+    const fullEnv = cleanEnv(commitMessage && !IS_WIN ? { AW_COMMIT_MSG: commitMessage } : {});
     const id = `job${++this.seq}`;
-    const shell = defaultShell();
-    const child = args
-      ? spawn(command, args, { cwd, env: fullEnv })
-      : spawn(shell, jobArgs(command), { cwd, env: fullEnv, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-    const job = { id, title, cwd, command: args ? [command, ...args].join(' ') : command, output: '', status: 'running', started: Date.now() };
+    // Windows PowerShell loses embedded quotes in native arguments. Hand Git the message directly.
+    const steps = IS_WIN && commitMessage
+      ? [['git', ['add', '-A']], ['git', ['commit', '-m', commitMessage]]]
+      : [[defaultShell(), jobArgs(command)]];
+    const job = { id, title, cwd, command: displayCommand, output: '', status: 'running', started: Date.now() };
     this.jobs.set(id, job);
     this.broadcast({ type: 'job', job: { ...job } });
-    const onData = (buf) => {
-      const data = buf.toString();
-      job.output += data;
+    const onData = (data) => {
+      job.output = (job.output + data).slice(-200000);
       this.broadcast({ type: 'job-output', id, data });
     };
-    child.stdout.on('data', onData);
-    child.stderr.on('data', onData);
-    child.on('error', (e) => onData(Buffer.from(`\n${e.message}\n`)));
-    child.on('close', (code) => {
+    const next = (code) => {
+      if (code === 0 && steps.length) {
+        const [file, args] = steps.shift();
+        const child = spawn(file, args, { cwd, env: fullEnv, stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'], windowsHide: true });
+        child.stdout.setEncoding('utf8').on('data', onData);
+        child.stderr.setEncoding('utf8').on('data', onData);
+        child.on('error', (e) => onData(`\n${e.message}\n`));
+        child.on('close', next);
+        if (child.stdin) {
+          child.stdin.on('error', (e) => onData(`\n${e.message}\n`));
+          child.stdin.end(input + '\n');
+        }
+        return;
+      }
       job.status = code === 0 ? 'ok' : 'failed';
       job.exitCode = code;
       job.ended = Date.now();
       this.broadcast({ type: 'job', job: { ...job } });
+      onFinish?.(job);
       // Keep the last 20 jobs.
       const ids = [...this.jobs.keys()];
       for (const old of ids.slice(0, Math.max(0, ids.length - 20))) this.jobs.delete(old);
-    });
+    };
+    next(0);
     return job;
   }
 

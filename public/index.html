@@ -6,78 +6,93 @@
   <title>Crossreview</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/icon.svg" />
-  <meta name="theme-color" content="#111418" />
+  <meta name="theme-color" content="#16191f" />
   <link rel="stylesheet" href="/vendor/xterm/css/xterm.css" />
   <link rel="stylesheet" href="/app.css" />
 </head>
 <body>
   <header id="topbar">
-    <div id="repo-switch" title="Switch repo (⌃⇧O)">
+    <div class="brand"><img src="/icon.svg" alt="" /><span>Crossreview</span></div>
+    <button id="btn-sidebar" class="ghost" title="Toggle sidebar (Alt+B)" data-icon="sidebar"></button>
+    <button id="repo-switch" title="Switch repo (⌃⇧O)">
       <span id="repo-logo" class="logo"></span>
-      <span id="repo-name"></span>
+      <span id="repo-name">All repos</span>
       <span id="repo-branch"></span>
-      <span class="caret">▾</span>
-    </div>
+      <span class="caret" data-icon="down"></span>
+    </button>
     <div id="repo-menu" class="hidden"></div>
-    <input id="task-title" placeholder="Name this thread…" spellcheck="false" />
-    <div id="round-badge" title="Review round"></div>
+    <label class="rename" title="Rename thread"><span data-icon="edit"></span>
+      <input id="task-title" aria-label="Thread name" placeholder="Name this thread…" spellcheck="false" />
+    </label>
+    <button id="round-badge" title="Review round and history"></button>
     <div class="spacer"></div>
-    <button id="btn-layout" class="ghost" title="Toggle layout: columns / focus active pane (Alt+0)">▥</button>
-    <button id="btn-settings" class="ghost" title="Settings and prompts">⚙ Settings</button>
+    <button id="btn-keys" class="ghost" title="Keyboard shortcuts" data-icon="keys"></button>
+    <button id="btn-settings" class="ghost" title="Settings and prompts" data-icon="settings"><span>Settings</span></button>
   </header>
 
   <main id="main">
     <aside id="sidebar">
       <div class="tabs">
-        <button data-tab="threads">Threads</button>
         <button data-tab="files" class="active">Files</button>
         <button data-tab="changes">Changes <span id="changes-count" class="count"></span></button>
-        <div class="spacer"></div>
+        <button data-tab="threads">Threads</button>
       </div>
       <div id="tab-threads" class="tab-body hidden">
         <div class="thread-search">
-          <input id="thread-q" placeholder="Search threads, prompts, reviews, output…" spellcheck="false" />
-          <label class="check"><input type="checkbox" id="thread-all" /> all repos</label>
+          <input type="search" id="thread-q" placeholder="Search threads and output" spellcheck="false" />
+          <label class="check"><input type="checkbox" id="thread-all" /> All repositories</label>
         </div>
         <div id="thread-list"></div>
       </div>
       <div id="tab-files" class="tab-body">
-        <input id="tree-filter" placeholder="Filter open folders…" spellcheck="false" />
+        <label class="filter" data-icon="search"><input type="search" id="tree-filter" placeholder="Filter open folders" spellcheck="false" /></label>
         <div id="tree"></div>
       </div>
-      <div id="tab-changes" class="tab-body hidden">
-        <div id="changes"></div>
+      <div id="tab-changes" class="tab-body hidden"><div id="changes"></div></div>
+      <div class="sidebar-hint">
+        <span id="path-target"></span>
+        <span>Click to insert a file path. <kbd>⌥</kbd> + click to preview.</span>
       </div>
-      <div class="sidebar-hint">Click a file to insert its path into the active agent. Drag onto any agent. <kbd>⌥</kbd>-click or 👁 to view.</div>
     </aside>
     <div id="resizer"></div>
 
     <section id="workspace">
-      <div id="thread-tabs"></div>
+      <div class="thread-bar">
+        <div id="thread-tabs"></div>
+        <button id="btn-new-task" class="ghost small" data-icon="plus" title="New thread (⌃⇧T)">New thread</button>
+        <div class="spacer"></div>
+        <button id="btn-layout" class="ghost small" data-icon="expand" title="Toggle focus layout (Alt+0)">Focus</button>
+      </div>
+      <div id="focus-switch"></div>
       <div id="panes"></div>
       <div id="loopbar">
-        <div class="loop-row">
-          <label>Dev</label>
-          <div id="dev-pick" class="chips"></div>
-          <span class="arrow">⇄</span>
+        <div class="loop-row roles">
+          <label for="dev-pick">Dev</label>
+          <select id="dev-pick" aria-label="Developer"></select>
+          <span class="divider"></span>
           <label>Reviewers</label>
           <div id="rev-pick" class="chips"></div>
           <div class="spacer"></div>
           <div id="review-status" class="chips"></div>
-          <button id="btn-new-task" class="ghost small" title="Start a new thread in this repo">+ New thread</button>
         </div>
-        <div class="loop-row">
-          <input id="custom-line" placeholder="Optional custom line added to the next prompt (e.g. “focus on the auth flow”)" spellcheck="false" />
-          <label class="check" title="Show and edit the prompt before it is sent"><input type="checkbox" id="preview-toggle" /> preview</label>
-          <button id="btn-review" class="primary">Request review <kbd>⌃⇧R</kbd></button>
-          <button id="btn-feedback" class="primary alt">Send reviews to dev <kbd>⌃⇧F</kbd></button>
+        <div class="loop-row prompt">
+          <input id="custom-line" placeholder="Add review instructions (optional)" spellcheck="false" />
+          <label class="check" title="Edit the prompt before sending"><input type="checkbox" id="preview-toggle" /> Preview</label>
+          <button id="btn-review" class="primary" data-icon="review">Request review <kbd>⌃⇧R</kbd></button>
+          <button id="btn-feedback" data-icon="send">Send to dev <kbd>⌃⇧F</kbd></button>
         </div>
       </div>
     </section>
   </main>
 
   <footer id="jobs" class="collapsed">
-    <div id="jobs-head"><span>Jobs</span><span id="jobs-summary"></span><div class="spacer"></div><button class="ghost small" id="btn-jobs-toggle">▴</button></div>
+    <div id="jobs-head">
+      <button class="ghost small" id="btn-jobs-toggle" data-icon="terminal" aria-expanded="false">Jobs<span id="jobs-summary"></span><span data-icon="down"></span></button>
+      <div class="spacer"></div>
+      <button id="btn-schedules" class="ghost small" data-icon="clock" title="Cron schedules and execution history">Schedules</button>
+      <span id="shell-name"></span>
+      <span id="connection" role="status">Connecting</span>
+    </div>
     <div id="jobs-list"></div>
   </footer>
 
@@ -86,14 +101,13 @@
       <span id="viewer-title"></span>
       <div class="spacer"></div>
       <button class="ghost small" id="viewer-insert" title="Insert path into active agent">Insert path</button>
-      <button class="ghost small" id="viewer-close" title="Close (Esc)">✕</button>
+      <button class="ghost small" id="viewer-close" title="Close (Esc)" data-icon="close"></button>
     </div>
     <div id="viewer-body"></div>
   </div>
 
-  <div id="modal" class="hidden"><div class="modal-card"></div></div>
-  <div id="toasts"></div>
-
+  <dialog id="modal" aria-labelledby="modal-heading"><div class="modal-card"></div></dialog>
+  <div id="toasts" aria-live="polite"></div>
   <script type="module" src="/app.js"></script>
 </body>
 </html>

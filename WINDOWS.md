@@ -5,9 +5,11 @@
 1. Download `Crossreview-windows-x64.zip` (or `-arm64` for ARM laptops) from the
    [Releases page](https://github.com/SaschaKa-300/crossreview/releases) or from the latest
    [Windows portable run](https://github.com/SaschaKa-300/crossreview/actions/workflows/windows-portable.yml).
-2. Right-click the zip, choose **Properties**, tick **Unblock** if it's there, then click **OK**. Then choose
-   **Extract All…** and extract it anywhere you can write to, for example `Documents`.
+2. Choose **Extract All…** and extract the ZIP to a folder you can write to, such as `Documents`.
+   Keep the launcher, `app` and `node` folders together.
 3. Double-click **Start Crossreview.cmd**.
+4. Open **Settings**. Choose the folder that holds your repos, check the installed agent commands and disable
+   any agents you don’t use. Click **Save**, then restart any panes whose command or folder changed.
 
 Crossreview opens in its own Edge or Chrome window. Keep the console window open while you work. Closing it stops
 Crossreview and its agents. Double-clicking the start file again while it's running just opens the window again.
@@ -29,7 +31,9 @@ Each one must be installed and signed in once in a normal terminal:
 
 Crossreview finds them on your PATH and in the usual install folders (`%USERPROFILE%\.local\bin`,
 `%APPDATA%\npm`, `%LOCALAPPDATA%\agy\bin`, WinGet links, Scoop, Volta, Chocolatey). **Settings → Agent CLIs** shows
-what it found. If one is somewhere else, put its full path in the agent's command.
+the saved commands, Git and the PowerShell executable it found. If a CLI is somewhere else, enter its path
+in the agent’s command field. Put quotes around paths with spaces and keep flags outside the quotes,
+for example `"C:\Program Files\My CLI\agent.exe" --model fast`.
 
 Crossreview starts `.exe` and `.cmd` programs directly, so npm's `.ps1` shims don't matter. That means it works
 even when the execution policy blocks scripts, as it does by default on many work computers.
@@ -42,10 +46,32 @@ Git must be on your PATH for the Changes list, diffs and commits.
   them. Crossreview itself only talks to your own computer.
 - **Firewall.** Crossreview listens on `127.0.0.1:4777` only, so Windows doesn't ask to open the firewall, and other
   computers can't reach it. Pages from other sites can't use it either.
-- **"Windows protected your PC".** This happens if the zip wasn't unblocked. Click **More info**, then **Run anyway**.
-  If your company has turned that off, unblock the zip as in step 2 and extract it again.
+- **Windows warnings.** Use a trusted build and follow your organization’s software policy. If Windows blocks
+  the launcher, ask your IT team to review the package.
 - **Port in use.** Set `"port": 4778` in `%USERPROFILE%\.crossreview\config.json`.
-- **Plain browser tab instead of an app window.** Set `"openAs": "tab"` in the config.
+- **Browser window.** Turn on **Open in a browser tab on next launch** in Settings if you prefer a tab.
+  Browsers can reserve some shortcuts in tab mode. The same actions are available from the workbench controls.
+
+## Working on a laptop
+
+Choose **Focus** to give one terminal the full workspace. Select another agent above the terminal or use
+`Alt+1` through `Alt+9`. In a narrow window, these agent tabs appear automatically. Hide the sidebar or widen
+the window to see more columns. The Windows terminal font defaults to 14 px and changes immediately after saving.
+
+Use the paperclip to attach files, or paste a screenshot with `Ctrl+V`. The terminal icon in each pane replaces
+the agent with PowerShell. Use **Restart** to return to the agent. If the CLI is missing or exits, the pane
+shows recovery actions and Crossreview won’t send review prompts to that shell.
+
+## Scheduled jobs
+
+Open **Schedules** in the bottom bar. Use any [five-field cron expression](README.md#schedules-and-execution-history)
+with a PowerShell command or a supported agent prompt. Check the preview and use **Run now** to test it.
+For npm commands you can use `npm.cmd test`. **Jobs** shows live output and **Execution history** keeps results.
+
+Leave the Crossreview console running. After sleep it picks up missed work on wake. If the console was closed,
+it catches up the next time you start Crossreview. The browser can stay closed. To start the portable app
+automatically after signing in, you can put a shortcut to **Start Crossreview.cmd** in your Windows Startup
+folder (`Win+R`, then `shell:startup`). Update the shortcut if you move the portable folder.
 
 ## Keys on Windows
 
@@ -57,6 +83,11 @@ Git must be on your PATH for the Changes list, diffs and commits.
 | `Ctrl+Shift+T` | New thread |
 | `Ctrl+Shift+H` | Search thread history |
 | `Alt+1`…`Alt+9` | Focus an agent pane |
+| `Alt+0` | Toggle focus layout |
+| `Alt+B` | Show or hide the sidebar |
+| `Alt+click` | Preview a file |
+| `Ctrl+Enter` | Confirm a dialog |
+| `Esc` | Dismiss a dialog or viewer |
 | `Ctrl+C` | Copy when text is selected, otherwise interrupt the agent |
 | `Ctrl+V` | Paste |
 

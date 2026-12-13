@@ -38,10 +38,10 @@ export const DEFAULT_PROMPTS = {
 export const AGENT_PRESETS = [
   { id: 'claude', name: 'Claude Code', command: 'claude', pathPrefix: '@', color: '#d97757', install: 'npm i -g @anthropic-ai/claude-code' },
   { id: 'codex', name: 'Codex', command: 'codex', pathPrefix: '', color: '#10a37f', install: 'npm i -g @openai/codex' },
-  { id: 'agy', name: 'Antigravity', command: 'agy', pathPrefix: '@', color: '#4f8cf7', continueArgs: '--continue', install: 'curl -fsSL https://antigravity.google/cli/install.sh | bash' },
+  { id: 'agy', name: 'Antigravity', command: 'agy', pathPrefix: '@', color: '#4f8cf7', continueArgs: '--continue', install: process.platform === 'win32' ? '' : 'curl -fsSL https://antigravity.google/cli/install.sh | bash' },
   { id: 'copilot', name: 'GitHub Copilot', command: 'copilot', pathPrefix: '@', color: '#8957e5', continueArgs: '--continue', install: 'npm i -g @github/copilot' },
   { id: 'gemini', name: 'Gemini CLI', command: 'gemini', pathPrefix: '@', color: '#1a73e8', install: 'npm i -g @google/gemini-cli' },
-  { id: 'cursor', name: 'Cursor Agent', command: 'cursor-agent', pathPrefix: '@', color: '#9ca3af', install: 'curl https://cursor.com/install -fsS | bash' },
+  { id: 'cursor', name: 'Cursor Agent', command: 'cursor-agent', pathPrefix: '@', color: '#9ca3af', install: process.platform === 'win32' ? '' : 'curl https://cursor.com/install -fsS | bash' },
   { id: 'opencode', name: 'OpenCode', command: 'opencode', pathPrefix: '@', color: '#f59e0b', continueArgs: '--continue', install: 'npm i -g opencode-ai' },
   { id: 'aider', name: 'Aider', command: 'aider', pathPrefix: '', color: '#14b8a6', install: 'pipx install aider-chat' },
 ];

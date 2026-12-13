@@ -27,7 +27,7 @@ test('chat, auto-name, diff and commit with a fake agent', { timeout: 120000 }, 
   const home = path.join(tmp, 'home');
   const ws = path.join(tmp, 'ws');
   const repo = path.join(ws, 'app');
-  const bin = path.join(tmp, 'bin');
+  const bin = path.join(tmp, 'CLI tools ü');
   for (const d of [home, repo, bin]) fs.mkdirSync(d, { recursive: true });
   const git = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8' }).trim();
   git('init', '-q');
@@ -45,7 +45,7 @@ test('chat, auto-name, diff and commit with a fake agent', { timeout: 120000 }, 
     command = 'fakeagent';
   } else {
     fs.writeFileSync(path.join(bin, 'fakeagent'), `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`, { mode: 0o755 });
-    command = path.join(bin, 'fakeagent');
+    command = `"${path.join(bin, 'fakeagent')}"`;
   }
   fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
     workspaceRoot: ws,
@@ -74,6 +74,14 @@ test('chat, auto-name, diff and commit with a fake agent', { timeout: 120000 }, 
     const r = st.repos.find((x) => x.name === 'app');
     assert.ok(r, `repo discovered: ${JSON.stringify(st.repos)}`);
 
+    await assert.rejects(api('POST', '/api/repos', { path: '' }), /Enter a folder path/);
+    await assert.rejects(api('POST', '/api/repos', { path: path.join(repo, 'login.js') }), /No such folder/);
+    const added = await api('POST', '/api/repos', { path: `"${repo}"` });
+    assert.equal(added.path, repo);
+    const doctor = await api('GET', '/api/doctor');
+    assert.ok(doctor.shell);
+    assert.ok(doctor.agents[0].found, JSON.stringify(doctor.agents[0]));
+    assert.ok(doctor.agents[0].program.includes('CLI tools ü'));
     const thread = await api('POST', '/api/threads', { repo: r.path });
     assert.equal(thread.dev, 'fake');
     const id = `${thread.id}|fake`;
@@ -94,6 +102,11 @@ test('chat, auto-name, diff and commit with a fake agent', { timeout: 120000 }, 
     const att = await up.json();
     assert.ok(up.ok && fs.existsSync(att.path) && att.path.endsWith('.png'), JSON.stringify(att));
 
+    const bytes = '{ "name": "sample" }\r\n';
+    const jsonFile = await fetch(`${base}/api/attachment?id=${encodeURIComponent(id)}&name=sample.json`,
+      { method: 'POST', headers: H, body: bytes });
+    assert.equal(fs.readFileSync((await jsonFile.json()).path, 'utf8'), bytes);
+
     const named = await until(async () => (await api('GET', `/api/threads/${thread.id}`)).title, 40000, 'thread title');
     assert.equal(named, 'Fix the login bug');
 
@@ -107,6 +120,18 @@ test('chat, auto-name, diff and commit with a fake agent', { timeout: 120000 }, 
 
     await api('POST', '/api/jobs', { repo: r.path, kind: 'commit', message: 'Fix "login" bug & add test' });
     await until(() => git('log', '-1', '--format=%s') === 'Fix "login" bug & add test', 30000, 'commit');
+
+    const schedule = await api('POST', '/api/schedules', { name: 'Branch', repo: r.path, cron: '12 5 * * 2', task: 'git rev-parse --abbrev-ref HEAD' });
+    const run = await api('POST', `/api/schedules/${schedule.id}/run`, {});
+    const result = await until(async () => (await api('GET', '/api/schedules')).history.find((h) => h.id === run.id && h.status !== 'running'), 20000, 'scheduled command');
+    assert.equal(result.status, 'ok', result.output);
+    assert.ok(result.output.includes(git('rev-parse', '--abbrev-ref', 'HEAD')));
+    await api('DELETE', `/api/schedules/${schedule.id}`);
+
+    // An explicit plain shell must never receive review text as executable input.
+    await api('POST', '/api/terminal/restart', { id, shellOnly: true });
+    await assert.rejects(api('POST', `/api/loop/feedback?t=${thread.id}`, { text: 'comments' }), /Start Fake/);
+    assert.equal((await api('GET', `/api/threads/${thread.id}`)).round, 1);
   } finally {
     sock?.close();
     server.kill();

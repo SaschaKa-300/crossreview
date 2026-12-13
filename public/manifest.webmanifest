@@ -3,7 +3,7 @@
   "short_name": "Crossreview",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#111418",
-  "theme_color": "#111418",
+  "background_color": "#16191f",
+  "theme_color": "#16191f",
   "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
 }

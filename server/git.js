@@ -18,7 +18,7 @@ function countLines(file) {
 
 function git(cwd, args, { allowFail = false, maxBuffer = 64 * 1024 * 1024 } = {}) {
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, maxBuffer, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }, (err, stdout, stderr) => {
+    execFile('git', args, { cwd, maxBuffer, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }, (err, stdout, stderr) => {
       if (err && !allowFail) return reject(new Error(stderr || err.message));
       resolve(stdout);
     });

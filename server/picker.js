@@ -33,7 +33,7 @@ return out`
     // The modern Explorer-style folder dialog (IFileOpenDialog), parented to the browser window so it
     // opens in front. If C# can't be compiled here (e.g. Constrained Language Mode), fall back to the
     // classic folder tree. The C# source travels in an env var so the command line has no double quotes.
-    const env = { ...process.env, AW_PICKER_CS: WIN_PICKER_CS, AW_PICKER_TITLE: prompt, AW_PICKER_START: start || '' };
+    const env = { ...process.env, AW_PICKER_CS: WIN_PICKER_CS, AW_PICKER_MULTI: multiple ? '1' : '0', AW_PICKER_TITLE: prompt, AW_PICKER_START: start || '' };
     return runWin(winPickerScript(), env).then(split);
   }
   return run('zenity', ['--file-selection', '--directory', `--title=${prompt}`, ...(multiple ? ['--multiple', '--separator=\n'] : []), ...(start ? [`--filename=${start}/`] : [])])
@@ -55,10 +55,11 @@ function runWin(script, env) {
 export function winPickerScript() {
   return [
     '$ErrorActionPreference = \'Stop\'',
+    'try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}',
     'try {',
     '  Add-Type -TypeDefinition $env:AW_PICKER_CS -Language CSharp',
     '  if ($env:AW_PICKER_COMPILE_ONLY) { \'compiled\'; exit 0 }',
-    '  [AwPicker]::Pick($env:AW_PICKER_TITLE, $env:AW_PICKER_START)',
+    '  [AwPicker]::Pick($env:AW_PICKER_TITLE, $env:AW_PICKER_START, ($env:AW_PICKER_MULTI -eq 1))',
     '} catch {',
     '  if ($env:AW_PICKER_COMPILE_ONLY) { throw }',
     '  Add-Type -AssemblyName System.Windows.Forms',
@@ -84,8 +85,8 @@ public static class AwPicker {
     void GetAttributes(uint mask, out uint attribs);
     void Compare(IShellItem psi, uint hint, out int order);
   }
-  [ComImport, Guid("42f85136-db7e-439c-85f1-e4075d135fc8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-  interface IFileDialog {
+  [ComImport, Guid("d57c7288-d4ad-4768-be02-9d969532d960"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IFileOpenDialog {
     [PreserveSig] int Show(IntPtr parent);
     void SetFileTypes(uint c, IntPtr specs);
     void SetFileTypeIndex(uint i);
@@ -104,31 +105,52 @@ public static class AwPicker {
     void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
     void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
     void GetResult(out IShellItem si);
+    void AddPlace(IShellItem si, uint where);
+    void SetDefaultExtension(IntPtr ext);
+    void Close(int hr);
+    void SetClientGuid(ref Guid guid);
+    void ClearClientData();
+    void SetFilter(IntPtr filter);
+    void GetResults(out IShellItemArray items);
+  }
+  [ComImport, Guid("b63ea76d-1f85-456f-a19c-48159efa858b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IShellItemArray {
+    void BindToHandler(IntPtr bc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
+    void GetPropertyStore(int flags, ref Guid riid, out IntPtr ppv);
+    void GetPropertyDescriptionList(IntPtr key, ref Guid riid, out IntPtr ppv);
+    void GetAttributes(int flags, uint mask, out uint attrs);
+    void GetCount(out uint count);
+    void GetItemAt(uint index, out IShellItem item);
   }
   [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
   static extern void SHCreateItemFromParsingName(string path, IntPtr pbc, ref Guid riid, out IShellItem item);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-  public static string Pick(string title, string start) {
-    IFileDialog d = (IFileDialog)new FileOpenDialogCo();
+  public static string[] Pick(string title, string start, bool multiple) {
+    IFileOpenDialog d = (IFileOpenDialog)new FileOpenDialogCo();
     uint opts; d.GetOptions(out opts);
-    d.SetOptions(opts | 0x20 | 0x40); // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
+    d.SetOptions(opts | 0x20 | 0x40 | (multiple ? 0x200u : 0u)); // folders, filesystem, optional multi-select
     if (!string.IsNullOrEmpty(title)) d.SetTitle(title);
     if (!string.IsNullOrEmpty(start)) {
       try { Guid g = typeof(IShellItem).GUID; IShellItem si; SHCreateItemFromParsingName(start, IntPtr.Zero, ref g, out si); d.SetFolder(si); } catch {}
     }
     int hr = d.Show(GetForegroundWindow());
-    if (hr != 0) return "";
-    IShellItem res; d.GetResult(out res);
-    string p; res.GetDisplayName(0x80058000, out p); // SIGDN_FILESYSPATH
-    return p;
+    if (hr != 0) return new string[0];
+    IShellItemArray items; d.GetResults(out items);
+    uint count; items.GetCount(out count);
+    string[] paths = new string[count];
+    for (uint i = 0; i < count; i++) {
+      IShellItem item; items.GetItemAt(i, out item);
+      item.GetDisplayName(0x80058000, out paths[i]); // SIGDN_FILESYSPATH
+    }
+    return paths;
   }
 }
 `;
 
-function split(out) {
+export function split(out) {
   return String(out || '')
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter(Boolean)
-    .map((p) => (p.length > 1 ? p.replace(/[\\/]+$/, '') : p));
+    .map((p) => (p.length > 1 && !/^[a-z]:[\\/]$/i.test(p) ? p.replace(/[\\/]+$/, '') : p));
 }

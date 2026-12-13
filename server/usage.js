@@ -1,3 +1,5 @@
+import { programName } from './command.js';
+import { IS_WIN, psQuote, shQuote } from './env.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,7 +21,7 @@ export const CLAUDE_USAGE_FILE = path.join(USAGE_DIR, 'claude.json');
 export const STATUSLINE_SCRIPT = path.resolve(__dirname, '../scripts/statusline.js');
 
 export function kindOf(command = '') {
-  const prog = path.basename(String(command).trim().split(/\s+/)[0] || '').replace(/^'|'$/g, '');
+  const prog = programName(command);
   if (prog === 'claude') return 'claude';
   if (prog === 'codex') return 'codex';
   if (prog === 'agy' || prog === 'antigravity') return 'agy';
@@ -40,11 +42,12 @@ function userClaudeStatusLine() {
 /** Extra flags and env for a claude pane so its status line reports limits to us. */
 export function claudeLaunchExtras() {
   fs.mkdirSync(USAGE_DIR, { recursive: true });
-  const settings = { statusLine: { type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(STATUSLINE_SCRIPT)}` } };
+  const quote = (p) => IS_WIN ? `"${p.replaceAll('\\', '/')}"` : shQuote(p);
+  const settings = { statusLine: { type: 'command', command: `${quote(process.execPath)} ${quote(STATUSLINE_SCRIPT)}` } };
   const file = path.join(USAGE_DIR, 'claude-pane-settings.json');
   fs.writeFileSync(file, JSON.stringify(settings));
   return {
-    flags: ` --settings ${JSON.stringify(file)}`,
+    flags: ` --settings ${IS_WIN ? psQuote(file) : shQuote(file)}`,
     env: { AW_USAGE_FILE: CLAUDE_USAGE_FILE, AW_USER_STATUSLINE: userClaudeStatusLine() },
   };
 }

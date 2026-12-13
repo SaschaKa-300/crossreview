@@ -3,17 +3,21 @@
 A local workspace for running **Claude Code**, **Codex** and **Antigravity** side by side and moving work through an
 **implement → review → fix → (repeat) → push → deploy** loop without copy-pasting between chat windows.
 
-![layout](docs/screenshot.png)
+![Crossreview showing a developer and two reviewers working on search filters](docs/screenshot.png)
+
+*Example workspace with simulated agent output and Windows controls.*
 
 - **Repos and threads.** Switch repos from the top left. Each repo gets its own color and logo (emoji, an uploaded
-  image, or the logo/favicon found in the repo), and the header bar takes on the repo's color so you always know where
+  image, or the logo/favicon found in the repo), and the header bar takes on a tint of the repo's color so you always know where
   you are. Inside a repo you can run several **threads** side by side as tabs. Each thread has its own three agent
   terminals, its own dev and reviewers, and its own round counter.
-- **Pictures and files.** Paste a screenshot (`⌘V` / `Ctrl+V`) or drop pictures and files onto an agent pane. They are
+- **Flexible layout.** Use **Focus** for a full-width terminal and switch agents with the tabs above it. Narrow
+  windows switch to this layout automatically. Hide the sidebar with `Alt+B` to make more room for columns.
+- **Pictures and files.** Click the paperclip in a pane, paste a screenshot (`⌘V` / `Ctrl+V`) or drop pictures and files onto an agent pane. They are
   saved under `~/.crossreview/attachments/` and their path goes to the agent, as a terminal does when you drop a file,
   so Claude Code and Codex attach them as images.
 - **Threads name themselves.** After the third message in a thread, its dev agent is asked once, in a separate one-shot
-  run, for a short title. A name you typed yourself is never replaced. Right-click a thread tab, or use 🗑 in the
+  run, for a short title. A name you typed yourself is never replaced. Right-click a thread tab, or use the trash icon in the
   history, to delete a thread with its saved output and review files.
 - **Searchable thread history.** The Threads tab searches thread names, your custom prompt lines, review files and
   everything the agents printed. Closed threads stay there and reopen with their old output.
@@ -22,16 +26,18 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   reorder them, give each a color. There is one pane per enabled agent.
 - **Real terminals.** Each agent runs its actual CLI (`claude`, `codex`, `agy`, `copilot`, …) in a PTY inside your login shell, so
   auth, slash commands, permissions and keybindings behave exactly as in your normal terminal. Terminals keep running
-  when you reload the tab or switch threads.
+  when you reload the tab or switch threads. When a CLI exits, use **Restart** to relaunch it. The terminal icon
+  in a pane opens a plain shell. Review prompts only go to running agent panes.
 - **Agents remember their conversation.** Reopening a closed thread, or restarting the workbench, resumes each pane's
   conversation: Claude Code with `--resume <session id>` (the id is fixed when the pane starts and follows `/clear` or
-  `/resume`), Codex with `codex resume <session id>` (read from the session file the codex process has open).
+  `/resume`), Codex with `codex resume <session id>` (from the open session file when available). On
+  Windows, Crossreview looks for a unique new session in the pane's working directory. Ambiguous matches are skipped.
   Antigravity has no readable conversation id, so `agy --continue` is used only for the thread that used it last.
-- **Plan limits left.** Pane headers show how much of the 5-hour and weekly limit is left for Claude Code (from its
+- **Plan limits left.** Pane footers show how much of the 5-hour and weekly limit is left for Claude Code (from its
   status line data, Pro/Max/Ultra plans, after its first reply) and Codex (from its session files). Antigravity does
-  not expose its limits, so it shows "limits —".
+  not expose its limits, so its pane omits the indicator.
 - **Multi-repo file tree.** Click a file or folder to insert its path into the active agent (`@path` for Claude and
-  Antigravity, a plain path for Codex), or drag it onto any agent. ⌥-click or 👁 opens the file read-only.
+  Antigravity, a plain path for Codex), or drag it onto any agent. ⌥-click or the eye button opens the file read-only.
 - **Changes per repo.** Lists every file that differs from what you last pushed (uncommitted edits *and* local commits),
   with +/- counts. Click a file to open its diff only when you want it.
 - **Review loop.**
@@ -39,10 +45,10 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   - **Request review** pastes your saved review prompt into each reviewer, with the changed-file list and the diff
     (inline if small, otherwise as a file path), plus an optional custom line. Reviewers are asked to write their
     review to a file under `.workbench/`.
-  - **Send reviews to dev** collects those review files and pastes them into the dev's terminal with your saved
+  - **Send to dev** collects those review files and pastes them into the dev's terminal with your saved
     "address the review" prompt and optional custom line. If a reviewer didn't write its file, its terminal output
     since the request is grabbed instead and shown so you can trim it before sending.
-  - A round counter in the top bar tracks round 1, 2, 3… Click it to adjust or see the history. **New task** resets it.
+  - A round counter in the top bar tracks round 1, 2, 3… Click it to adjust or see the history. **New thread** starts at round 1.
 - **Commit / Push / Deploy** buttons per repo, with configurable commands. Output streams into the Jobs drawer.
   Deploy always asks for confirmation.
 
@@ -65,8 +71,7 @@ It opens <http://localhost:4777>. In Chrome or Edge, **Install app** in the addr
 Dock or taskbar.
 
 On first start it creates `~/.crossreview/config.json`. Set **Workspace root** in ⚙ Settings to the folder that
-holds your repos (default `~/Projects`). Git repos directly inside it show up on their own. Add others with **+ repo**,
-which opens the Finder / Explorer folder picker.
+holds your repos (default `~/Projects`). Git repos directly inside it show up on their own. Use **Add a repo folder** in the repository menu to browse for other folders or paste a path.
 
 ### macOS
 
@@ -89,7 +94,7 @@ commands run in PowerShell.
    at the right places.
 2. Watch the **Changes** tab fill up. Click a file if you want to see its diff.
 3. Choose reviewers and press **Request review** (`⌃⇧R`). Add a custom line first if you want one.
-4. When the reviewer chips turn green (✓), press **Send reviews to dev** (`⌃⇧F`). Click a green chip to read a review.
+4. When the reviewer chips turn green (✓), press **Send to dev** (`⌃⇧F`). Click a green chip to read a review.
 5. Repeat 3–4 as needed. The badge shows the round.
 6. **Commit…**, **Push**, **Deploy** on the repo card.
 
@@ -106,9 +111,39 @@ before it goes out.
 | `⌃⇧T` | New thread |
 | `⌃⇧H` | Search thread history |
 | `⌥1` `⌥2` `⌥3` | Focus agent 1/2/3 |
-| `⌥0` | Toggle focus layout (active pane large, others narrow) |
+| `⌥0` | Toggle between columns and a full-width agent |
+| `⌥B` | Toggle the sidebar |
 | `Esc` | Close viewer / dialog |
 | `⌘↵` | Confirm a dialog |
+
+Click the keyboard icon to see the shortcuts for your platform. On Windows and Linux, use `Ctrl+Shift` for `⌃⇧`,
+`Alt` for `⌥` and `Ctrl+Enter` to confirm a dialog.
+
+## Schedules and execution history
+
+Open **Schedules** in the bottom bar and choose **New schedule**. Choose a repository and supply a shell command
+or a prompt for an enabled Claude Code or Codex CLI. Each prompt starts a separate non-interactive session using
+the configured command. Keep commands suitable for unattended execution. Use **Run now** to test a schedule
+without changing the next automatic run.
+
+Enter a five-field cron expression in the server’s local time zone. The editor previews the next three runs.
+
+| Expression | Runs |
+| --- | --- |
+| `0 7 * * *` | Daily at 07:00 |
+| `*/15 8-17 * * MON-FRI` | Every 15 minutes on weekdays from 08:00 through 17:45 |
+| `30 10 1 * *` | At 10:30 on the first day of each month |
+
+If a trigger is missed, Crossreview runs the task once at the first opportunity after wake or server startup,
+then returns to its cron schedule. Several missed triggers combine into one run. If that task is still running,
+the next run waits. **Pause** suspends scheduling, and **Resume** starts from the next future occurrence.
+Failed or interrupted runs stay in history. They are not retried automatically.
+
+The server checks for due work every two seconds, even with the browser closed. It does not wake the machine
+or start itself after a reboot. **Jobs** shows live output. **Schedules → Execution history** keeps the last
+100 runs with scheduled and actual times, status, exit code and the last 32,768 characters of output.
+Schedules, prompts, commands and run history live in `~/.crossreview/schedules.json` outside your repos.
+Deleting a schedule leaves prior history and any running job intact.
 
 ## Configuration
 
@@ -172,6 +207,8 @@ Open ⚙ Settings: the **Agent CLIs** section shows where each CLI was found, as
   inside another agent session (for example by asking Claude Code to run `npm start`). That session's `CLAUDE_CODE_*`
   variables used to leak into the panes. Panes now get a clean login environment like a new Terminal window. If it
   still happens, start the workbench from Terminal.app so the panes can reach your login keychain.
+- **A pane says “unavailable”**. Check **Settings → Agent CLIs**. Quote executable paths with spaces, for
+  example `"C:\Program Files\My CLI\agent.exe" --model fast`. Save and restart the pane.
 - **`posix_spawnp failed`**: run `npm rebuild node-pty` (the install script also fixes the helper's permissions).
 - **The prompt pasted but didn't send**: some CLIs need a moment after a long paste. Press Enter in the pane, or untick
   *Press Enter after pasting* in Settings and always send yourself.
