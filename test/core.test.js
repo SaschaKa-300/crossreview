@@ -213,3 +213,14 @@ test('inbox survives reload, recognizes split prompts and deduplicates reviews',
   restored.removeThread('t');
   assert.equal(make().events.length, 0);
 });
+
+test('file previews format Markdown and select HTML by extension', async () => {
+  const { preview } = await import('../server/preview.js');
+  const md = preview('Review.MD', '# Results\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n- [x] **done**\n\n```js\nx < y\n```');
+  assert.match(md.body, /<h1>Results<\/h1>/);
+  assert.match(md.body, /<table>/);
+  assert.match(md.body, /<strong>done/);
+  assert.match(md.body, /x &lt; y/);
+  assert.deepEqual(preview('demo.html', '<p>Hello</p>'), { markdown: false, body: '<p>Hello</p>' });
+  assert.equal(preview('foo.js', 'hello'), null);
+});

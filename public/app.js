@@ -1,3 +1,4 @@
+import DOMPurify from '/vendor/dompurify/purify.es.mjs';
 import { workspace } from './layout.js';
 import { palette } from './palette.js';
 import { attention } from './attention.js';
@@ -594,6 +595,9 @@ let viewerPath = null;
 function openViewer(title, node, insertable) {
   viewerPath = insertable;
   $('#viewer-title').textContent = title;
+  $('#viewer-title').title = title;
+  $('#viewer-toggle').classList.add('hidden');
+  $('#viewer-toggle').onclick = null;
   $('#viewer-insert').classList.toggle('hidden', !insertable);
   const body = $('#viewer-body');
   body.innerHTML = '';
@@ -617,12 +621,67 @@ function codeView(text, classify) {
   return box;
 }
 
-async function viewFile(p) {
+// Parse into an inert template so even images cannot load before sanitization.
+function staticMarkup(body) {
+  const template = document.createElement('template');
+  template.innerHTML = body;
+  const clean = DOMPurify.sanitize(template.content, {
+    RETURN_DOM_FRAGMENT: true,
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ['link', 'meta', 'base', 'form', 'video', 'audio', 'source', 'picture', 'noscript'],
+    FORBID_ATTR: ['srcset', 'ping', 'target', 'action', 'formaction', 'autofocus', 'background'],
+  });
+  for (const el of clean.querySelectorAll('[href]')) {
+    if (!el.getAttribute('href').startsWith('#')) el.removeAttribute('href');
+  }
+  for (const el of clean.querySelectorAll('[src]')) {
+    if (!/^data:image\/(?:gif|png|jpe?g|webp|avif);base64,/i.test(el.getAttribute('src'))) el.removeAttribute('src');
+  }
+  for (const el of clean.querySelectorAll('input, button, select, textarea')) el.disabled = true;
+  template.content.replaceChildren(clean);
+  return template.innerHTML;
+}
+
+function previewFrame({ markdown, body }) {
+  const light = document.documentElement.dataset.theme === 'light';
+  const css = markdown ? `
+    :root { color-scheme: ${light ? 'light' : 'dark'}; }
+    body { font: 15px/1.65 system-ui, sans-serif; margin: 0 auto; padding: 18px clamp(16px,5vw,46px) 48px;
+      max-width: 760px; overflow-wrap: anywhere; color: ${light ? '#19212c' : '#e3e7ed'}; }
+    h1,h2,h3,h4 { line-height: 1.3; margin: 1.3em 0 .55em; }
+    body > :first-child { margin-top: 0; }
+    h1,h2 { padding-bottom: .28em; border-bottom: 1px solid #8894a540; }
+    a { color: ${light ? '#1762ad' : '#8dbaff'}; }
+    img { max-width: 100%; }
+    pre,code,kbd { font: .9em/1.6 Consolas, Menlo, monospace; background: #8995a61a; padding: .15em .35em; border-radius: 5px; }
+    pre { padding: 14px; overflow: auto; } pre code { background: none; padding: 0; font-size: inherit; }
+    blockquote { margin-left: 0; border-left: 3px solid #8995a68c; padding-left: 16px; }
+    table { border-collapse: collapse; display: block; overflow: auto; }
+    th,td { border: 1px solid #8995a65c; padding: 5px 12px; }
+    th,tr:nth-child(even) { background: #8995a611; }
+    summary { cursor: pointer; }` : '';
+  const srcdoc = `<!doctype html><meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+    <style>${css}</style>${staticMarkup(body)}`;
+  return h('iframe', { title: markdown ? 'Markdown preview' : 'HTML preview', sandbox: '', referrerpolicy: 'no-referrer', srcdoc,
+    style: { background: markdown ? 'var(--bg2)' : 'white' } });
+}
+
+async function viewFile(p, heading) {
   try {
-    const f = await api('GET', `/api/file?path=${encodeURIComponent(p)}`);
-    const title = `${tilde(p)}  ·  ${(f.size / 1024).toFixed(1)} KB${f.truncated ? ' (truncated)' : ''}`;
+    const f = await api('GET', `/api/file?preview=1&path=${encodeURIComponent(p)}`);
+    const title = (heading || `${tilde(p)}  ·  ${(f.size / 1024).toFixed(1)} KB`) + (f.truncated ? ' (truncated)' : '');
     if (f.binary) return openViewer(title, h('div', { class: 'empty' }, 'Binary file'), p);
-    openViewer(title, codeView(f.content), p);
+    if (!f.preview) return openViewer(title, codeView(f.content), p);
+    openViewer(title, previewFrame(f.preview), p);
+    const toggle = $('#viewer-toggle');
+    toggle.classList.remove('hidden');
+    toggle.textContent = 'Source';
+    toggle.onclick = () => {
+      const source = toggle.textContent === 'Source';
+      $('#viewer-body').replaceChildren(source ? codeView(f.content) : previewFrame(f.preview));
+      toggle.textContent = source ? 'Preview' : 'Source';
+    };
   } catch (e) { toast(e.message, 'err'); }
 }
 
@@ -737,9 +796,8 @@ async function pollReviews() {
   reviewPoll = setTimeout(pollReviews, 2500);
 }
 
-async function viewReview(id, p) {
-  const f = await api('GET', `/api/file?path=${encodeURIComponent(p)}`).catch((e) => toast(e.message, 'err'));
-  if (f) openViewer(`Review from ${agentName(id)} · round ${S.loop.round}`, h('div', { class: 'md-view' }, f.content), p);
+function viewReview(id, p) {
+  return viewFile(p, `Review from ${agentName(id)} · round ${S.loop.round}`);
 }
 
 let sending = false;

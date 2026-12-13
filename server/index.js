@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { loadConfig, saveConfig, resolveRepos, expandHome, CONFIG_PATH, CONFIG_DIR, DEFAULT_PROMPTS, AGENT_PRESETS, activeAgents } from './config.js';
+import { preview } from './preview.js';
 import { Activity } from './activity.js';
 import { TerminalManager } from './pty.js';
 import { repoStatus, fileDiff, isInside } from './git.js';
@@ -175,6 +176,7 @@ app.use((req, res, next) => {
 app.use('/api/attachment', express.raw({ type: () => true, limit: '50mb' }));
 app.use(express.json({ limit: '5mb' }));
 app.use(express.static(path.join(ROOT, 'public')));
+app.use('/vendor/dompurify', express.static(path.join(ROOT, 'node_modules/dompurify/dist')));
 app.use('/vendor/xterm', express.static(path.join(ROOT, 'node_modules/@xterm/xterm')));
 app.use('/vendor/addon-fit', express.static(path.join(ROOT, 'node_modules/@xterm/addon-fit')));
 app.use('/vendor/addon-web-links', express.static(path.join(ROOT, 'node_modules/@xterm/addon-web-links')));
@@ -343,7 +345,12 @@ app.get('/api/file', wrap(async (req, res) => {
   await fd.read(buf, 0, buf.length, 0);
   await fd.close();
   const binary = buf.subarray(0, 8000).includes(0);
-  res.json({ path: p, size: st.size, truncated: st.size > LIMIT, binary, content: binary ? '' : buf.toString('utf8') });
+  const content = binary ? '' : buf.toString('utf8');
+  const result = { path: p, size: st.size, truncated: st.size > LIMIT, binary, content };
+  if (req.query.preview === '1' && !binary && !result.truncated) {
+    try { result.preview = preview(p, content); } catch { /* Fall back to the source view. */ }
+  }
+  res.json(result);
 }));
 
 // ---- Git

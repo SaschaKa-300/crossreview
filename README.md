@@ -42,7 +42,9 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   status line data, Pro/Max/Ultra plans, after its first reply) and Codex (from its session files). Antigravity does
   not expose its limits, so its pane omits the indicator.
 - **Multi-repo file tree.** Click a file or folder to insert its path into the active agent (`@path` for Claude and
-  Antigravity, a plain path for Codex), or drag it onto any agent. ⌥-click or the eye button opens the file read-only.
+  Antigravity, a plain path for Codex), or drag it onto any agent. Alt-click or the eye button opens a read-only preview.
+  Markdown and HTML render automatically. **Source** shows the original file. Previews support inline CSS and embedded
+  raster images. Scripts, linked assets and external navigation are disabled.
 - **Changes per repo.** Lists every file that differs from what you last pushed (uncommitted edits *and* local commits),
   with +/- counts. Click a file to open its diff only when you want it.
 - **Review loop.**

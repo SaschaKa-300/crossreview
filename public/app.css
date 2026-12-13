@@ -252,7 +252,8 @@ body.tinted #topbar { background: linear-gradient(100deg, color-mix(in srgb, var
 .code .l.del { background: var(--del); } .code .l.del .t { color: var(--delfg); }
 .code .l.hunk { background: #1f6feb1a; } .code .l.hunk .t { color: #79b8ff; }
 .code .l.meta .t { color: var(--muted); }
-.md-view { padding: 14px 20px; white-space: pre-wrap; font: 13px/1.55 var(--sans); }
+#viewer-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#viewer-body > iframe { display: block; width: 100%; height: 100%; border: 0; }
 
 /* Modal */
 #modal { border: 1px solid #394150; border-radius: 12px; padding: 0; background: var(--bg2); color: var(--text); width: min(560px, 94vw); box-shadow: 0 20px 60px #000a; }
