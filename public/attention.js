@@ -52,17 +52,21 @@ export function attention({ $, h, S, api, modal, toast, selectThread, setActive,
     render();
   }
 
-  const busy = (thread) => Object.entries(states).some(([id, value]) =>
-    id.startsWith(thread + '|') && (value === 'working' || value === 'reviewing'));
+  const active = new Set();
+  const busy = (thread) => active.has(thread);
 
   function status() {
+    active.clear();
+    for (const [id, value] of Object.entries(states)) {
+      if (value === 'working' || value === 'reviewing') active.add(id.split('|')[0]);
+    }
     const tabs = $('#thread-tabs').children;
     S.threads.forEach((t, i) => tabs[i]?.querySelector('.live')?.classList.toggle('hidden', !busy(t.id)));
     for (const [id, pane] of Object.entries(S.panes)) {
       const value = states[S.thread + '|' + id] || 'idle';
       const node = $('.state', pane.el);
       node.dataset.state = value;
-      node.textContent = pane.stopped ? 'Stopped' : labels[value];
+      node.textContent = pane.asleep ? 'Sleeping' : pane.stopped ? 'Stopped' : labels[value];
       node.title = value === 'ready' ? 'No recent terminal output' : labels[value];
     }
   }

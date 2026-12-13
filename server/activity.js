@@ -17,6 +17,10 @@ export class Activity {
     }
   }
 
+  thread(id) {
+    return this.threads.get ? this.threads.get(id) : this.threads[id];
+  }
+
   resolve(matches) {
     const next = this.events.filter((e) => !matches(e));
     if (next.length === this.events.length) return;
@@ -97,7 +101,7 @@ export class Activity {
     this.resolve((e) => e.thread === thread && e.agent === agent &&
       (e.kind === 'waiting' || e.kind === 'error') && e.kind !== state);
     if (!['waiting', 'error', 'reviewed'].includes(state)) return;
-    const t = this.threads[thread];
+    const t = this.thread(thread);
     if (!t) return;
     const request = currentReview(t)?.at;
     if (state === 'reviewed' && this.events.some((e) => e.thread === thread && e.agent === agent &&
@@ -128,7 +132,7 @@ export class Activity {
         if (complete) {
           s.complete = complete;
           this.set(id, 'reviewed');
-          s.reviewAt = currentReview(this.threads[id.split('|')[0]])?.at;
+          s.reviewAt = currentReview(this.thread(id.split('|')[0]))?.at;
           s.answer = '';
           return;
         }
@@ -145,7 +149,7 @@ export class Activity {
     for (const [id, s] of this.live) {
       if (['error', 'finished'].includes(s.state)) continue;
       const [thread, agent] = id.split('|');
-      const t = this.threads[thread];
+      const t = this.thread(thread);
       const review = t?.phase === 'reviewing' && t.reviewers.includes(agent);
       if (!review && s.key) { s.key = null; s.answer = ''; s.complete = ''; }
       if (review && s.state === 'reviewed' && s.reviewAt !== currentReview(t)?.at) this.set(id, 'reviewing');

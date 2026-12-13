@@ -31,10 +31,10 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   OpenCode and Aider are one click away in Settings, and any other command works too. Switch agents on and off,
   reorder them, give each a color. There is one pane per enabled agent.
 - **Real terminals.** Each agent runs its actual CLI (`claude`, `codex`, `agy`, `copilot`, …) in a PTY inside your login shell, so
-  auth, slash commands, permissions and keybindings behave exactly as in your normal terminal. Terminals keep running
-  when you reload the tab or switch threads. When a CLI exits, use **Restart** to relaunch it. Choose **Replace with shell** in the pane menu for a plain shell. Review prompts only go to running agent panes.
-  To save memory, enable **Start only the developer in new threads** in Settings. Use **Start reviewers** when needed
-  and **Stop agent…** in a pane menu to end a process and keep its transcript.
+  auth, slash commands, permissions and keybindings work as in your normal terminal. Use **Start reviewers** when needed.
+  **Stop agent…** ends a process and keeps its transcript. **Replace with shell** opens a plain shell.
+- **Background agents.** Switching threads keeps work in progress running. Crossreview can put idle agents
+  to sleep and show saved output while the original conversation resumes. See [Memory and history](#memory-and-history).
 - **Agents remember their conversation.** Reopening a closed thread, or restarting the workbench, resumes each pane's
   conversation: Claude Code with `--resume <session id>` (the id is fixed when the pane starts and follows `/clear` or
   `/resume`), Codex with `codex resume <session id>` (from the open session file when available). On
@@ -64,7 +64,8 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
 
 ## Requirements
 
-- macOS, Windows 10/11 or Linux, with Node.js 20 or newer and git
+- macOS, Windows 10/11 or Linux, with Git and Node.js 22.13+ for SQLite history. The portable Windows app includes Node.
+  Older Node 20 installations keep using JSON until upgraded. Once migrated, use a build with SQLite support.
 - The agent CLIs you want, installed and logged in: `claude` (Claude Code), `codex` (Codex CLI) and `agy`
   (Antigravity CLI). Any command works, so you can swap one for `gemini` or anything else in Settings.
 
@@ -128,6 +129,22 @@ before it goes out.
 
 Search for **Keyboard shortcuts** in the command palette. On Windows and Linux, use `Ctrl+Shift` for `⌃⇧`,
 `Alt` for `⌥` and `Ctrl+Enter` to confirm a dialog.
+
+## Memory and history
+
+New threads start only the developer by default. Change this in **Settings**. Crossreview keeps up to two eligible
+idle background agents ready for quick switching, for up to five minutes. Adjust **Idle background agents**
+and **Sleep after** in Settings. Set the limit to zero for the lowest idle memory use. Low free memory and
+**Mark complete** release eligible processes sooner.
+
+Crossreview can release untouched interactive Claude Code, Codex and Antigravity panes after a short grace period.
+For conversations in use, it checks the saved Claude Code or Codex session for a completed turn after the last input.
+Working agents, detected approval prompts, drafts, plain shells and uncertain sessions stay running. The idle
+limit is therefore a target. Use **Stop agent…** to end a process yourself, or close the thread to stop all its agents.
+
+Return to a sleeping thread to resume it. A completed thread opens read-only until you choose **Reopen** or start
+a pane. The **Threads** tab loads history in pages of 40. The first search after upgrading may take longer
+while Crossreview indexes old transcripts in the background.
 
 ## Schedules and execution history
 
@@ -198,7 +215,9 @@ Everything is editable in ⚙ Settings (or `~/.crossreview/config.json`):
 - Diff snapshots live in `<repo>/.workbench/<thread-id>/round-N.diff`. Custom prompts using `{{review_file}}`
   can still collect `round-N-review-<agent>.md` in that folder.
   `.workbench/` is added to the repo's `.git/info/exclude`, so it never shows up in your diffs.
-- Threads: `~/.crossreview/threads.json`. Terminal transcripts: `~/.crossreview/transcripts/`.
+- Thread history and the search index live in `~/.crossreview/threads.sqlite`. The first SQLite launch imports
+  `threads.json` once and leaves it as a backup. That backup can contain threads deleted after migration.
+  Saved terminal output lives in `~/.crossreview/transcripts/`. Quit Crossreview before copying the data folder.
 - Claude Code panes are started with `--settings` pointing to a small status line script that records the plan-limit
   numbers and then runs your own status line, so your Claude footer looks the same. Turn it off with
   `"trackUsage": false` in the config. If an agent's

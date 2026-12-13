@@ -23,13 +23,15 @@ import { usageFor, kindOf, claudeLaunchExtras } from './usage.js';
 import { pickFolders } from './picker.js';
 import { nameThread } from './naming.js';
 import { resumeCommand, paneSessionFile, scanCodexSessions, noteAgentUse, lastThreadFor } from './sessions.js';
-import { loadThreads, saveThreads, newThread, buildReviewPrompts, buildFeedbackPrompt, reviewStatus } from './loop.js';
+import { hibernate } from './hibernate.js';
+import { History, stripAnsi } from './history.js';
+import { newThread, buildReviewPrompts, buildFeedbackPrompt, reviewStatus } from './loop.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 
 let cfg = loadConfig();
-let threads = loadThreads();
+const threads = new History(CONFIG_DIR, cfg.agents.map((a) => a.id));
 const PORT = Number(process.env.PORT || cfg.port || 4777);
 const HOST = '127.0.0.1';
 
@@ -39,7 +41,7 @@ const broadcast = (msg) => {
   for (const c of clients) if (c.readyState === 1) c.send(s);
 };
 const activity = new Activity(path.join(CONFIG_DIR, 'inbox.json'), broadcast, threads);
-const terms = new TerminalManager((...args) => activity.signal(...args));
+const terms = new TerminalManager((...args) => activity.signal(...args), (id, final) => threads.changed(parseTermId(id).key, final));
 const jobs = new JobRunner(broadcast);
 
 const changes = new Changes();
@@ -64,15 +66,18 @@ function space(key = '*') {
 }
 /** Context for one thread: its space plus the thread itself (which is also its loop state). */
 function ctxFor(threadId) {
-  const thread = threads[threadId];
+  const thread = threads.get(threadId);
   if (!thread) throw new Error('Unknown thread');
   const sp = space(thread.repo);
   thread.root = sp.root;
+  assignRoles(thread);
+  return { ...sp, key: thread.id, repoKey: sp.key, thread };
+}
+function assignRoles(thread) {
   // Agents can be turned off in Settings; keep the thread's roles pointing at enabled ones.
   const ids = activeAgents(cfg).map((a) => a.id);
   if (ids.length && !ids.includes(thread.dev)) thread.dev = ids[0];
   thread.reviewers = (thread.reviewers || []).filter((r) => ids.includes(r) && r !== thread.dev);
-  return { ...sp, key: thread.id, repoKey: sp.key, thread };
 }
 const wsOf = (req) => ctxFor(String(req.query.t || req.body?.t || ''));
 const agentCwd = (agent, ws) => (ws.repoKey === '*' || ws.key === '*' ? path.resolve(expandHome(agent?.cwd || cfg.workspaceRoot || '~')) : ws.root);
@@ -85,12 +90,16 @@ const loopFor = (ws) => ws.thread;
 const TRANSCRIPTS = path.join(CONFIG_DIR, 'transcripts');
 const transcriptPath = (threadId, agentId) => path.join(TRANSCRIPTS, `${threadId.replace(/[^\w-]/g, '_')}--${agentId}.log`);
 /** How to launch an agent: claude panes get a status line that reports plan limits to us. */
-function launchSpec(agent, ws, shellOnly = false) {
+function launchSpec(agent, ws, shellOnly = false, expected) {
   const tid = termId(ws, agent?.id);
   const spec = { command: shellOnly ? '' : agent?.command, name: agent?.name, cwd: agentCwd(agent, ws), transcript: transcriptPath(ws.key, agent?.id), env: {} };
   if (shellOnly || !agent) return spec;
   // Pick up the conversation this pane had before (after a restart or reopening a closed thread).
-  if (cfg.resumeSessions !== false) spec.command = resumeCommand(agent, tid, { threadId: ws.key, lastThread: lastThreadFor(agent.id) }).command;
+  spec.originalCommand = agent.command;
+  if (expected && cfg.resumeSessions === false) throw new Error('Session resume is disabled.');
+  if (cfg.resumeSessions !== false) Object.assign(spec, resumeCommand(agent, tid, {
+    threadId: ws.key, lastThread: lastThreadFor(agent.id), expected,
+  }));
   if (kindOf(agent.command) === 'claude') {
     spec.env.AW_PANE_SESSION_FILE = paneSessionFile(tid);
     if (cfg.trackUsage !== false) {
@@ -128,10 +137,10 @@ function noteTyping(id, data) {
   if (data.includes('\r') && typedSince.delete(id)) countMessage(parseTermId(id).key);
 }
 function countMessage(threadId) {
-  const t = threads[threadId];
+  const t = threads.get(threadId);
   if (!t) return;
   t.messageCount = (t.messageCount || 0) + 1;
-  saveThreads(threads);
+  threads.save(t, false);
   maybeAutoName(t);
 }
 async function maybeAutoName(t) {
@@ -139,7 +148,7 @@ async function maybeAutoName(t) {
   const dev = agentById(t.dev);
   if (!dev) return;
   t.autoNameTried = true;
-  saveThreads(threads);
+  threads.save(t, false);
   // Give the agent a moment to answer, so the transcript says what the work is about.
   await new Promise((r) => setTimeout(r, Number(process.env.CROSSREVIEW_NAME_DELAY_MS ?? 15000)));
   const parts = (t.history || []).map((e) => e.custom || '').filter(Boolean);
@@ -150,16 +159,22 @@ async function maybeAutoName(t) {
   if (!context) return;
   let title = '';
   try { title = await nameThread({ agent: dev, cwd: path.resolve(expandHome(t.root || cfg.workspaceRoot || '~')), context }); } catch {}
-  if (!title || !threads[t.id] || t.title) return; // deleted meanwhile, or the user named it
+  if (!title || !threads.get(t.id) || t.title) return; // deleted meanwhile, or the user named it
   t.title = title;
   t.autoNamed = true;
   t.updatedAt = Date.now();
-  saveThreads(threads);
+  threads.save(t);
   broadcast({ type: 'thread', thread: t });
 }
 function ensureAgent(ws, agentId, size = {}) {
   const id = termId(ws, agentId);
-  return terms.ensure(id, () => ({ ...launchSpec(agentById(agentId), ws), ...size }));
+  const expected = ws.thread.sleeping?.[agentId];
+  const term = terms.ensure(id, () => ({ ...launchSpec(agentById(agentId), ws, false, expected), ...size }));
+  if (expected) {
+    delete ws.thread.sleeping[agentId];
+    threads.save(ws.thread, false);
+  }
+  return term;
 }
 function requireAgent(ws, agentId) {
   const agent = agentById(agentId);
@@ -173,7 +188,7 @@ const isAllowed = (p) => allowedRoots().some((root) => isInside(root, p));
 const persistLoop = (ws) => {
   ws.thread.updatedAt = Date.now();
   activity.reconcile(ws.thread);
-  saveThreads(threads);
+  threads.save(ws.thread);
   broadcast({ type: 'thread', thread: ws.thread });
 };
 
@@ -232,6 +247,7 @@ app.put('/api/config', wrap((req, res) => {
     seen.add(a.id);
   }
   cfg = { ...cfg, ...next };
+  threads.agents = cfg.agents.map((a) => a.id);
   saveConfig(cfg);
   cachedRepos = null;
   // Stop the terminals of agents that were switched off or removed.
@@ -411,52 +427,28 @@ function runningByThread() {
 }
 
 // ---- Threads
-const threadSummary = (t) => ({
-  id: t.id, repo: t.repo, title: t.title, dev: t.dev, reviewers: t.reviewers, round: t.round, phase: t.phase,
-  archived: !!t.archived, createdAt: t.createdAt, updatedAt: t.updatedAt, historyCount: t.history?.length || 0,
-});
-const stripAnsi = (s) => s
-  .replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '')
-  .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, ' ')
-  .replace(/\x1b[@-_]/g, '')
-  .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '')
-  .replace(/[ \t]{2,}/g, ' ');
-
-async function searchText(t) {
-  const parts = [t.title || '', ...(t.history || []).map((e) => e.custom || '')];
-  const dir = path.join(path.resolve(expandHome(t.root || cfg.workspaceRoot || '~')), '.workbench', t.taskId || t.id);
-  try { for (const f of await fs.promises.readdir(dir)) if (f.endsWith('.md')) parts.push(await fs.promises.readFile(path.join(dir, f), 'utf8')); } catch {}
-  for (const a of cfg.agents) {
-    try { parts.push(stripAnsi(await terms.transcript(`${t.id}|${a.id}`, transcriptPath(t.id, a.id)))); } catch {}
-  }
-  return parts.join('\n');
-}
-
 app.get('/api/threads', wrap(async (req, res) => {
-  const repo = req.query.repo ? String(req.query.repo) : null; // null = every repo
-  const q = String(req.query.q || '').trim().toLowerCase();
-  let list = Object.values(threads).filter((t) => !repo || t.repo === repo);
-  list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-  const out = [];
-  for (const t of list) {
-    if (!q) { out.push(threadSummary(t)); continue; }
-    if (out.length >= 200 || res.destroyed) break;
-    const text = await searchText(t);
-    const i = text.toLowerCase().indexOf(q);
-    if (i < 0) continue;
-    const snippet = text.slice(Math.max(0, i - 60), i + q.length + 80).replace(/\s+/g, ' ').trim();
-    out.push({ ...threadSummary(t), snippet, titleMatch: (t.title || '').toLowerCase().includes(q) });
+  const query = String(req.query.q || '').trim().toLowerCase();
+  const repo = req.query.repo ? String(req.query.repo) : null;
+  const open = req.query.open === '1';
+  const limit = Math.max(1, Math.min(200, parseInt(req.query.limit, 10) || 200));
+  const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+  const live = Object.create(null);
+  if (query) for (const t of terms.terms.values()) {
+    if (!t.dirty) continue;
+    const { key, agentId } = parseTermId(t.id);
+    (live[key] ||= {})[agentId] = t.buffer;
   }
-  res.json(out.slice(0, 200));
+  const rows = await threads.search({ query, repo, open, limit, offset }, live);
+  res.json(rows);
 }));
 
 app.post('/api/threads', wrap((req, res) => {
   const sp = space(String(req.body.repo || '*'));
-  const prev = Object.values(threads).filter((t) => t.repo === sp.key).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  const [prev] = threads.list({ repo: sp.key, limit: 1 });
   const t = newThread({ repo: sp.key, root: sp.root, title: req.body.title || '', prev });
-  threads[t.id] = t;
-  ctxFor(t.id); // picks a dev and reviewers among the enabled agents
-  saveThreads(threads);
+  assignRoles(t);
+  threads.save(t);
   broadcast({ type: 'thread', thread: t });
   res.json(t);
 }));
@@ -466,10 +458,16 @@ app.get('/api/threads/:id', wrap((req, res) => res.json(ctxFor(req.params.id).th
 app.patch('/api/threads/:id', wrap((req, res) => {
   const ws = ctxFor(req.params.id);
   const t = ws.thread;
+  const reopen = t.phase === 'complete' && req.body.phase && req.body.phase !== 'complete';
   for (const k of ['title', 'dev', 'reviewers', 'repos', 'round', 'phase', 'archived']) if (k in req.body) t[k] = req.body[k];
   t.reviewers = (t.reviewers || []).filter((r) => r !== t.dev);
+  if (req.body.phase === 'complete') for (const a of cfg.agents) {
+    const term = terms.terms.get(termId(ws, a.id));
+    if (term) term.keepVisible = false;
+  }
   if (req.body.archived) for (const a of cfg.agents) terms.kill(termId(ws, a.id)); // closing a thread stops its agents
   persistLoop(ws);
+  if (reopen) broadcast({ type: 'reopen', thread: t.id });
   res.json(t);
 }));
 
@@ -489,8 +487,7 @@ app.delete('/api/threads/:id', wrap((req, res) => {
   fs.rmSync(attachDir(t.id), { recursive: true, force: true });
   activity.removeThread(t.id);
   for (const id of stopped) if (parseTermId(id).key === t.id) stopped.delete(id);
-  delete threads[t.id];
-  saveThreads(threads);
+  threads.remove(t.id);
   broadcast({ type: 'thread-deleted', id: t.id, repo: t.repo });
   res.json({ ok: true });
 }));
@@ -512,6 +509,10 @@ app.post('/api/terminal/restart', wrap((req, res) => {
   if (!agent || agent.enabled === false) throw new Error('Agent is disabled or missing');
   stopped.delete(req.body.id);
   const bare = req.body?.shellOnly;
+  if (ws.thread.sleeping?.[agentId]) {
+    delete ws.thread.sleeping[agentId];
+    threads.save(ws.thread, false);
+  }
   const t = terms.start(termId(ws, agentId), { ...launchSpec(agent, ws, bare), cols: req.body?.cols, rows: req.body?.rows });
   for (const c of req.body.watchers === false ? [] : clients) if (c.watching?.has(t.id)) terms.attach(t.id, c);
   res.json({ ok: true });
@@ -525,7 +526,7 @@ const EXT = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/gif': '.gif', 'i
 app.post('/api/attachment', wrap((req, res) => {
   const id = String(req.query.id || '');
   const { key } = parseTermId(id);
-  if (!threads[key]) throw new Error('Unknown thread');
+  if (!threads.get(key)) throw new Error('Unknown thread');
   if (!req.body?.length) throw new Error('Empty file');
   const type = String(req.headers['content-type'] || '').split(';')[0];
   let name = path.basename(String(req.query.name || '')).replace(/[^\w.-]+/g, '-').replace(/^[-.]+/, '').slice(-80);
@@ -669,7 +670,7 @@ app.post('/api/jobs', wrap((req, res) => {
     job = jobs.run({ title: `${kind} · ${repo.name}`, cwd: repo.path, command });
   } else throw new Error('Unknown job kind');
   const tid = req.body.t || req.query.t;
-  if (kind === 'deploy' && tid && threads[tid]) {
+  if (kind === 'deploy' && tid && threads.get(tid)) {
     const ws = ctxFor(tid);
     ws.thread.history.push({ round: ws.thread.round, kind: 'deploy', repo: repo.name, at: Date.now() });
     persistLoop(ws);
@@ -712,6 +713,60 @@ server.on('upgrade', (req, socket, head) => {
   wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
 });
 
+// Send saved output before launching a cold CLI. Never start a pane if the
+// user switched away while its transcript was being read.
+async function attach(ws, msg) {
+  const { key, agentId } = parseTermId(msg.id);
+  const ctx = ctxFor(key);
+  const agent = agentById(agentId);
+  if (!agent || agent.enabled === false) return;
+  if (ctx.thread.archived) { ctx.thread.archived = false; persistLoop(ctx); }
+  (ws.watching ||= new Set()).add(msg.id);
+  (ws.pending ||= new Map()).set(msg.id, msg);
+  let snapshot;
+  if (!terms.terms.has(msg.id)) {
+    try { snapshot = await fs.promises.readFile(transcriptPath(key, agentId), 'utf8'); }
+    catch (e) { if (e.code !== 'ENOENT') throw e; }
+    if (ws.readyState !== 1 || ws.pending.get(msg.id) !== msg || ctx.thread.archived ||
+        !threads.get(key) || agentById(agentId)?.enabled === false || !agentById(agentId)) return;
+    if (snapshot) ws.send(JSON.stringify({ type: 'snapshot', id: msg.id, data: snapshot }));
+  }
+  ws.pending.delete(msg.id);
+  const asleep = !!ctx.thread.sleeping?.[agentId];
+  const defer = stopped.has(msg.id) || ctx.thread.phase === 'complete' ||
+    (cfg.startOnDemand && agentId !== ctx.thread.dev && !asleep);
+  if (!msg.start && defer && !terms.terms.has(msg.id)) {
+    ws.send(JSON.stringify({ type: 'stopped', id: msg.id, history: !!snapshot, asleep }));
+    return;
+  }
+  stopped.delete(msg.id);
+  const term = ensureAgent(ctx, agentId, { cols: msg.cols, rows: msg.rows, snapshot });
+  if (msg.start && ctx.thread.phase === 'complete') term.keepVisible = true;
+  if (msg.start) {
+    for (const c of clients) if (c.watching?.has(msg.id)) terms.attach(msg.id, c, c === ws ? snapshot : null);
+  } else terms.attach(msg.id, ws, snapshot);
+  terms.resize(msg.id, msg.cols, msg.rows);
+}
+
+let cleaning = false;
+async function trimAgents() {
+  if (cleaning) return;
+  cleaning = true;
+  try {
+    await hibernate({ terms, threads, activity, cfg, sleep(t, thread, key) {
+      if (!terms.kill(t.id, true)) return;
+      if (key !== 'unused') {
+        (thread.sleeping ||= {})[parseTermId(t.id).agentId] = key;
+        threads.save(thread, false);
+      }
+      for (const c of clients) if (c.watching?.has(t.id)) {
+        c.send(JSON.stringify({ type: 'stopped', id: t.id, history: true, asleep: key !== 'unused' }));
+      }
+    } });
+  } catch (e) { console.error('Agent cleanup:', e.message); }
+  finally { cleaning = false; }
+}
+
 wss.on('connection', (ws) => {
   clients.add(ws);
   ws.on('message', (raw) => {
@@ -720,7 +775,7 @@ wss.on('connection', (ws) => {
     switch (msg.type) {
       case 'review-ready': {
         const { key, agentId } = parseTermId(msg.id);
-        const t = threads[key];
+        const t = threads.get(key);
         if (ws.watching?.has(msg.id) && msg.reviewId && t?.phase === 'reviewing' &&
             t.reviewers.includes(agentId) && currentReview(t)?.reviewId === msg.reviewId) {
           const s = activity.live.get(msg.id);
@@ -743,34 +798,18 @@ wss.on('connection', (ws) => {
         changes.subscribe(ws, scope, !!msg.force);
         break;
       }
-      case 'attach': {
-        const { key, agentId } = parseTermId(msg.id);
-        let ctx;
-        try { ctx = ctxFor(key); } catch { return; }
-        if (ctx.thread.archived) { ctx.thread.archived = false; persistLoop(ctx); }
-        const agent = agentById(agentId);
-        if (!agent || agent.enabled === false) return;
-        (ws.watching ||= new Set()).add(msg.id);
-        const defer = stopped.has(msg.id) || (cfg.startOnDemand && agentId !== ctx.thread.dev);
-        if (!msg.start && defer && !terms.terms.has(msg.id)) {
-          ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
-          return;
-        }
-        stopped.delete(msg.id);
-        try {
-          ensureAgent(ctx, agentId, { cols: msg.cols, rows: msg.rows });
-        } catch (e) {
+      case 'attach':
+        attach(ws, msg).catch((e) => {
+          if (!ws.watching?.has(msg.id) || ws.readyState !== 1) return;
           activity.signal(msg.id, 'exit', 1);
           ws.send(JSON.stringify({ type: 'exit', id: msg.id, error: e.message }));
-          return;
-        }
-        if (msg.start) {
-          for (const c of clients) if (c.watching?.has(msg.id)) terms.attach(msg.id, c);
-        } else terms.attach(msg.id, ws);
-        terms.resize(msg.id, msg.cols, msg.rows);
+        });
         break;
-      }
-      case 'detach': terms.detach(ws); ws.watching?.clear(); break; // client switched thread
+      case 'detach':
+        terms.detach(ws);
+        ws.watching?.clear();
+        ws.pending?.clear();
+        break;
       case 'input':
         terms.write(msg.id, msg.data);
         if (msg.data.includes('\r')) noteInput(msg.id);
@@ -817,11 +856,12 @@ server.on('error', async (err) => {
 });
 
 server.listen(PORT, HOST, () => {
-  activity.resolve((e) => e.thread && (!threads[e.thread] || e.kind !== 'reviewed'));
-  for (const thread of Object.values(threads)) activity.reconcile(thread);
+  activity.resolve((e) => e.thread && (!threads.get(e.thread) || e.kind !== 'reviewed'));
+  for (const id of new Set(activity.events.map((e) => e.thread).filter(Boolean))) activity.reconcile(threads.get(id));
   scheduler.start();
   activity.scheduleChanged(scheduler.data);
   setInterval(() => activity.tick(), 1000).unref();
+  setInterval(trimAgents, 5000).unref();
   setInterval(() => {
     try { scheduler.tick(); } catch (e) { console.error('Scheduler:', e.message); }
   }, 2000).unref();
@@ -834,6 +874,6 @@ server.listen(PORT, HOST, () => {
   if (process.argv.includes('--open')) openBrowser(`http://127.0.0.1:${PORT}`);
 });
 
-const shutdown = () => { terms.killAll(); process.exit(0); };
+const shutdown = () => { terms.killAll(); threads.close(); process.exit(0); };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);

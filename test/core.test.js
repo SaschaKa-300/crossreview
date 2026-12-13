@@ -310,3 +310,116 @@ test('status watcher coalesces bursts, bounds parallelism and stops on unsubscri
   assert.equal(c.entries.size, 0);
   assert.equal(closed, 3);
 });
+
+test('history migrates once, pages beyond 200, indexes transcript changes and never revives deleted threads', async () => {
+  const { History } = await import('../server/history.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-history-'));
+  const rows = {};
+  for (let i = 0; i < 250; i++) {
+    const id = 'task' + i;
+    rows[id] = { id, root, title: 'Title ' + i, repo: 'app', archived: i > 5, updatedAt: i, history: [{ custom: 'fix ' + i }] };
+  }
+  const file = path.join(root, 'threads.json');
+  fs.writeFileSync(file, JSON.stringify(rows));
+  const output = path.join(root, 'transcripts', 'task3--dev.log');
+  fs.mkdirSync(path.dirname(output));
+  fs.writeFileSync(output, '\x1b[34mCheck the cache/Key_1.\x1b[0m');
+  let store = new History(root, ['dev']);
+  try {
+    assert.equal(store.list({ repo: 'app', offset: 240 }).length, 10);
+    assert.equal(store.list({ open: true })[0].id, 'task5');
+    const find = (query, live) => store.search({ query, limit: 10, offset: 0 }, live);
+    assert.equal((await find('cache/key_1'))[0].id, 'task3');
+    assert.equal((await find('fix 229'))[0].id, 'task229');
+    assert.equal((await find('cache/key%1')).length, 0);
+    assert.equal((await find('xyz', { task4: { dev: 'xyZ' } }))[0].id, 'task4');
+    const t = store.get('task3');
+    t.title = 'New name';
+    store.save(t);
+    fs.writeFileSync(output, 'Changed transcript');
+    store.changed(t.id);
+    assert.equal((await find('cache/key_1')).length, 0);
+    assert.equal((await find('new name'))[0].titleMatch, true);
+    assert.equal((await find('changed'))[0].id, 'task3');
+    store.remove(t.id);
+    await store.close();
+    store = new History(root, ['dev']);
+    assert.equal(store.get(t.id), undefined);
+    assert.equal((await find('changed')).length, 0);
+    if (store.db) assert.deepEqual(JSON.parse(fs.readFileSync(file)), rows);
+  } finally { await store.close(); }
+});
+
+test('hibernation protects active clients, pending approvals, drafts, busy and ambiguous agents even under pressure', async () => {
+  const { hibernate, lowMemory } = await import('../server/hibernate.js');
+  const threads = new Map(), terms = { terms: new Map() }, activity = { live: new Map() };
+  const make = (name, state, phase = 'implementing', watched = false, overrides = {}) => {
+    threads.set(name, { phase, reviewers: ['dev'] });
+    const id = name + '|dev';
+    terms.terms.set(id, { id, clients: new Set(watched ? [1] : []), command: 'codex', lastOutput: 0, ...overrides });
+    activity.live.set(id, { state });
+  };
+  make('older', 'ready');
+  make('newer', 'ready', undefined, false, { detachedAt: 15000 });
+  make('watching', 'idle', undefined, true);
+  make('approval', 'waiting', 'complete');
+  make('busy', 'working', 'complete');
+  make('review', 'ready', 'reviewing');
+  make('recent', 'ready', undefined, false, { lastInput: 29999 });
+  make('draft', 'ready', 'complete', false, { draft: true });
+  make('shell', 'idle', undefined, false, { command: '' });
+  make('uncertain', 'ready');
+  make('race', 'ready');
+  make('done', 'ready', 'complete', true);
+  const slept = [];
+  const run = (now, pressure) => hibernate({
+    terms, activity, threads, cfg: { maxIdleAgents: 1, hibernateMinutes: 1 }, now, pressure,
+    keyFor: async (t) => {
+      if (t.id === 'uncertain|dev') return;
+      if (t.id === 'race|dev') t.clients.add(1);
+      return 'unused';
+    },
+    sleep: (t) => { slept.push(t.id); terms.terms.delete(t.id); },
+  });
+  assert.equal(lowMemory(100, 10000), true);
+  assert.equal(lowMemory(2000, 10000), false);
+  await run(30000, false);
+  assert.deepEqual(slept, ['older|dev', 'done|dev']);
+  await run(31000, true);
+  assert.deepEqual(slept, ['older|dev', 'done|dev', 'newer|dev']);
+  await run(110000, false);
+  assert.equal(slept.at(-1), 'recent|dev');
+});
+
+test('hibernation requires a known CLI and a terminal event newer than the prompt', async () => {
+  const { finishedTurn, sleepKey } = await import('../server/hibernate.js');
+  const { writePaneSession, resumeCommand } = await import('../server/sessions.js');
+  const timestamp = new Date().toISOString();
+  const since = Date.parse(timestamp);
+  const codex = JSON.stringify({ timestamp, type: 'event_msg', payload: { type: 'task_complete' } });
+  const claude = JSON.stringify({ timestamp, type: 'assistant', message: { stop_reason: 'end_turn', content: [] } });
+  assert.ok(finishedTurn('codex', codex, since));
+  assert.ok(finishedTurn('claude', claude, since));
+  assert.ok(!finishedTurn('claude', claude.replace('end_turn', 'tool_use'), since));
+  assert.ok(!finishedTurn('codex', codex, since + 1));
+  assert.ok(!finishedTurn('codex', codex + '\n{"type":"tool_call"}', since));
+  assert.ok(!finishedTurn('codex', codex + '\n{"partial":', since));
+  const agent = { id: 'dev', command: 'codex' };
+  const cfg = { agents: [agent] };
+  const t = { id: 'sleep|dev', originalCommand: 'codex', command: 'codex' };
+  assert.equal(await sleepKey(t, cfg), 'unused');
+  t.lastInput = since;
+  assert.equal(await sleepKey(t, cfg), undefined);
+  const id = 'a7e02a31-4c3a-481e-bcb1-000000000001';
+  const file = path.join(home, 'rollout-' + id + '.jsonl');
+  fs.writeFileSync(file, codex);
+  writePaneSession(t.id, { codex: id, codexFile: file });
+  const expected = await sleepKey(t, cfg);
+  assert.deepEqual(expected, { kind: 'codex', id });
+  assert.equal(resumeCommand(agent, t.id, { expected }).command, 'codex resume ' + id);
+  assert.throws(() => resumeCommand(agent, t.id, { expected: { ...expected, id: 'other' } }));
+  fs.unlinkSync(file);
+  assert.throws(() => resumeCommand(agent, t.id, { expected }));
+  t.command = t.originalCommand = agent.command = 'agy';
+  assert.equal(await sleepKey(t, cfg), undefined);
+});

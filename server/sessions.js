@@ -37,13 +37,20 @@ export function writePaneSession(termId, data) {
   fs.renameSync(tmp, f);
 }
 
+// The child login shell may use the default profile even if the parent
+// supplied CLAUDE_CONFIG_DIR. Only accept an exact conversation ID.
+export function claudeRoots() {
+  return [...new Set([process.env.CLAUDE_CONFIG_DIR, path.join(home, '.claude')].filter(Boolean))]
+    .map((base) => path.join(base, 'projects'));
+}
+
 function claudeSessionExists(id) {
-  const root = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'projects');
-  try {
-    return fs.readdirSync(root).some((d) => fs.existsSync(path.join(root, d, `${id}.jsonl`)));
-  } catch {
-    return false;
+  for (const root of claudeRoots()) {
+    try {
+      if (fs.readdirSync(root).some((d) => fs.existsSync(path.join(root, d, `${id}.jsonl`)))) return true;
+    } catch {}
   }
+  return false;
 }
 
 function codexRolloutExists(file) {
@@ -60,13 +67,15 @@ function afterProgram(command, words) {
  * Turn an agent's configured command into the one to launch for this pane.
  * Returns { command, resumed, note }.
  */
-export function resumeCommand(agent, termId, { lastThread: lastAgyThread, threadId } = {}) {
+export function resumeCommand(agent, termId, { lastThread: lastAgyThread, threadId, expected } = {}) {
   const kind = kindOf(agent.command);
   const saved = readPaneSession(termId) || {};
+  if (expected && (expected.kind !== kind || saved[kind] !== expected.id)) throw new Error('The saved session has changed.');
   if (kind === 'claude') {
     if (saved.claude && claudeSessionExists(saved.claude)) {
       return { command: `${agent.command} --resume ${saved.claude}`, resumed: true };
     }
+    if (expected) throw new Error('The saved Claude session is unavailable.');
     // Choose the id now so we can always find this conversation again.
     const id = crypto.randomUUID();
     writePaneSession(termId, { claude: id });
@@ -76,6 +85,7 @@ export function resumeCommand(agent, termId, { lastThread: lastAgyThread, thread
     if (saved.codex && codexRolloutExists(saved.codexFile)) {
       return { command: afterProgram(agent.command, `resume ${saved.codex}`), resumed: true };
     }
+    if (expected) throw new Error('The saved Codex session is unavailable.');
     return { command: agent.command, resumed: false };
   }
   // Any other CLI: if it has a "continue most recent conversation" flag, use it only when this

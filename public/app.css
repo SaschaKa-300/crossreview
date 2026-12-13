@@ -104,6 +104,7 @@ body.tinted #topbar { background: linear-gradient(100deg, color-mix(in srgb, var
 .th-item:hover { background: var(--bg3); }
 .th-item.on { background: var(--bg3); }
 .th-item .th-title { font-weight: 600; display: flex; gap: 6px; align-items: center; }
+.more-threads { width: 100%; margin: 6px 0; }
 .th-item .th-title .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .th-item .th-meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
 .th-item .th-snip { font-size: 11px; color: var(--text); opacity: .8; margin-top: 3px; font-family: var(--mono); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }

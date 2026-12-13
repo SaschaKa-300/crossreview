@@ -47,14 +47,18 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     fs.writeFileSync(path.join(bin, 'fakeagent'), `#!/bin/sh\nexec "${process.execPath}" "${fake}" "$@"\n`, { mode: 0o755 });
     command = `"${path.join(bin, 'fakeagent')}"`;
   }
+  const profile = path.join(tmp, 'mock-profile');
+  const mock = path.join(tmp, IS_WIN ? 'claude.cmd' : 'claude');
+  fs.copyFileSync(path.join(bin, IS_WIN ? 'fakeagent.cmd' : 'fakeagent'), mock);
   fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
-    workspaceRoot: ws,
+    workspaceRoot: ws, trackUsage: false,
     agents: [{ id: 'fake', name: 'Fake', command, nameCommand: `${command} -p {prompt}`, enabled: true },
-      { id: 'check', name: 'Checker', command: `${command} --reviewer`, enabled: true }],
+      { id: 'check', name: 'Checker', command: `${command} --reviewer`, enabled: true },
+      { id: 'sleep', name: 'Sleeper', command: `"${mock}" --profile "${profile}"`, enabled: true }],
   }));
 
   const port = 20000 + Math.floor(Math.random() * 20000);
-  const env = { ...process.env, AW_HOME: home, PORT: String(port), CROSSREVIEW_NAME_DELAY_MS: '300' };
+  const env = { ...process.env, AW_HOME: home, CLAUDE_CONFIG_DIR: profile, PORT: String(port), CROSSREVIEW_NAME_DELAY_MS: '300' };
   if (IS_WIN) env.PATH = `${bin};${env.PATH || env.Path}`;
   const server = spawn(process.execPath, [path.join(root, 'server/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
@@ -145,12 +149,17 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     // No browser or review files. A complete terminal answer should survive
     // a preview, reach the developer intact and resolve its alert.
     const checker = `${thread.id}|check`;
-    let reviewOut = '';
+    let reviewOut = '', deferred = false, snapshot = '';
     sock.on('message', (m) => {
       const x = JSON.parse(m);
       if (x.id === checker && x.type === 'output') reviewOut += x.data;
+      if (x.id === checker && x.type === 'stopped') deferred = true;
+      if (x.id === checker && x.type === 'snapshot') snapshot = x.data;
     });
     sock.send(JSON.stringify({ type: 'attach', id: checker, cols: 120, rows: 30 }));
+    await until(() => deferred, 5000, 'reviewer deferred by default');
+    assert.ok(!(await api('GET', '/api/state')).terminals.some((term) => term.id === checker));
+    sock.send(JSON.stringify({ type: 'attach', start: true, id: checker, cols: 120, rows: 30 }));
     await until(() => reviewOut.includes('FAKE READY'), 30000, 'reviewer start');
     const loop = (action) => `/api/loop/${action}?t=${thread.id}`;
     await api('POST', loop('review'), { reviewers: ['check'] });
@@ -177,6 +186,39 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     await until(() => /First finding\.[\s\S]*Second finding\.[\s\S]*Last paragraph\./.test(devOut), 15000, 'all findings in developer pane');
     assert.ok(!await ready());
     assert.equal((await api('GET', `/api/threads/${thread.id}`)).round, 2);
+
+    // Stopped panes replay their transcript without spawning a new process.
+    await api('POST', '/api/terminal/stop', { id: checker });
+    sock.send(JSON.stringify({ type: 'attach', id: checker, cols: 120, rows: 30 }));
+    await until(() => snapshot.includes('Last paragraph.'), 5000, 'read-only transcript');
+    assert.ok(!(await api('GET', '/api/state')).terminals.some((term) => term.id === checker));
+    assert.equal((await api('GET', '/api/threads?q=paragraph'))[0].id, thread.id);
+
+    // Complete a real PTY turn. Release the process, keep its transcript, then
+    // verify the replacement process was launched with the exact same ID.
+    const sleeper = `${thread.id}|sleep`;
+    let cli = '', previous = '';
+    sock.on('message', (m) => {
+      const x = JSON.parse(m);
+      if (x.id !== sleeper) return;
+      if (x.type === 'output') cli += x.data;
+      if (x.type === 'snapshot') previous = x.data;
+    });
+    const attach = (start) => sock.send(JSON.stringify({ type: 'attach', id: sleeper, start, cols: 120, rows: 30 }));
+    attach(true);
+    await until(() => cli.includes('FAKE READY'), 30000, 'mock Claude start');
+    const session = JSON.parse(fs.readFileSync(path.join(home, 'sessions', thread.id + '_sleep.json'))).claude;
+    sock.send(JSON.stringify({ type: 'input', id: sleeper, data: 'finish this' }));
+    sock.send(JSON.stringify({ type: 'input', id: sleeper, data: '\r' }));
+    await until(() => cli.includes('you said: finish this'), 10000, 'mock Claude answer');
+    const patch = (phase) => api('PATCH', `/api/threads/${thread.id}`, { phase });
+    await patch('complete');
+    await until(async () => !(await api('GET', '/api/state')).terminals.some((term) => term.id === sleeper),
+      30000, 'completed agent put to sleep');
+    await patch('implementing');
+    attach(false);
+    await until(() => previous.includes('finish this'), 10000, 'restored transcript');
+    await until(() => cli.includes('RESUMED ' + session), 30000, 'exact session resume');
 
     // An explicit plain shell must never receive review text as executable input.
     await api('POST', '/api/terminal/restart', { id, shellOnly: true });

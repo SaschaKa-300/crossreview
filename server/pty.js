@@ -14,7 +14,8 @@ const TRIM_AT = SCROLLBACK_BYTES + 32768;
  * output is kept in a ring buffer and replayed when a client reattaches.
  */
 export class TerminalManager {
-  constructor(signal = () => {}) {
+  constructor(signal = () => {}, saved = () => {}) {
+    this.saved = saved;
     this.signal = signal;
     this.terms = new Map(); // id -> { proc, buffer, clients:Set, cols, rows, cwd, command, exited, transcript }
     // Save output to disk every few seconds so threads can be reopened and searched later.
@@ -36,6 +37,7 @@ export class TerminalManager {
       if (this.terms.get(t.id) === t) {
         fs.renameSync(file, t.transcript);
         if (total === t.total) t.dirty = false;
+        this.saved(t.id, false);
       } else await fs.promises.unlink(file);
     } catch { /* Retry dirty transcripts at the next checkpoint. */ }
     finally { t.writing = false; }
@@ -78,14 +80,14 @@ export class TerminalManager {
     return this.start(id, getSpec());
   }
 
-  start(id, { command, cwd, cols = 100, rows = 30, name, transcript, env: extraEnv = {} }) {
+  start(id, { command, cwd, cols = 100, rows = 30, name, transcript, env: extraEnv = {}, originalCommand, resumed, snapshot }) {
     this.kill(id);
-    let previous = '';
+    let previous = '', boundary = '';
     if (transcript) {
-      try { previous = fs.readFileSync(transcript, 'utf8'); } catch {}
+      try { previous = snapshot ?? fs.readFileSync(transcript, 'utf8'); } catch {}
       // Leave any full-screen mode, push the old screen into scrollback, then mark the restart,
       // so the new session draws on a clean screen while the old output stays scrollable.
-      if (previous) previous += `\x1b[?1049l\x1b[0m${'\r\n'.repeat(rows)}\x1b[90m──── session restarted ${new Date().toLocaleString()} ────\x1b[0m\r\n`;
+      if (previous) boundary = `\x1b[?1049l\x1b[0m${'\r\n'.repeat(rows)}\x1b[90m──── session restarted ${new Date().toLocaleString()} ────\x1b[0m\r\n`;
     }
     const shell = this.shell();
     const dir = cwd && fs.existsSync(cwd) ? cwd : os.homedir();
@@ -94,10 +96,13 @@ export class TerminalManager {
     const args = terminalArgs(command ? agentLaunchScript(command, name || id) : '');
     const env = cleanEnv(extraEnv);
     const proc = pty.spawn(shell, args, { name: 'xterm-256color', cols, rows, cwd: dir, env });
-    const term = { id, proc, startedAt: Date.now(), scrollback: previous, get buffer() { return this.scrollback.slice(-SCROLLBACK_BYTES); }, pending: '', total: previous.length, transcript, dirty: !!previous, mark: null, clients: new Set(), cols, rows, cwd: dir, command, exited: false, lastOutput: Date.now() };
+    const term = { id, proc, originalCommand, resumed, startedAt: Date.now(), scrollback: previous, get buffer() { return this.scrollback.slice(-SCROLLBACK_BYTES); }, pending: '', total: previous.length, transcript, dirty: false, mark: null, clients: new Set(), cols, rows, cwd: dir, command, exited: false, lastOutput: Date.now() };
     proc.onData((data) => {
       if (this.terms.get(id) !== term) return;
       this.signal(id, 'output', data);
+      // Keep the last screen visible while the CLI loads. Only push it into
+      // scrollback when a replacement screen actually arrives.
+      if (boundary) { data = boundary + data; boundary = ''; }
       term.scrollback += data;
       term.total += data.length;
       if (term.scrollback.length > TRIM_AT) term.scrollback = term.buffer;
@@ -125,26 +130,36 @@ export class TerminalManager {
     return term;
   }
 
-  attach(id, ws) {
+  attach(id, ws, snapshot) {
     const t = this.terms.get(id);
     if (!t) return;
     this.drain(t);
     t.clients.add(ws);
+    t.detachedAt = 0;
     // markOffset: where in the replayed output the last prompt was pasted, so the client can
     // recreate its "output since the prompt" marker after a page reload.
     const start = t.total - t.buffer.length;
     const markOffset = t.mark != null && t.mark >= start ? t.mark - start : null;
-    ws.send(JSON.stringify({ type: 'replay', id, data: t.buffer, exited: t.exited, exitCode: t.exitCode, shellOnly: !t.command, cwd: t.cwd, markOffset }));
+    const buffer = t.buffer;
+    const append = !!snapshot && buffer.startsWith(snapshot);
+    ws.send(JSON.stringify({ type: 'replay', id, append, data: append ? buffer.slice(snapshot.length) : buffer, exited: t.exited, exitCode: t.exitCode, shellOnly: !t.command, cwd: t.cwd, markOffset }));
   }
 
   detach(ws) {
-    for (const t of this.terms.values()) t.clients.delete(ws);
+    for (const t of this.terms.values()) {
+      if (t.clients.delete(ws) && !t.clients.size) t.detachedAt = Date.now();
+    }
   }
 
   write(id, data) {
     const t = this.terms.get(id);
     if (t && !t.exited) {
-      this.signal(id, 'input', data);
+      // Replies to terminal queries and focus reports aren't user edits.
+      if (!/^(?:\x1b\[(?:[IO]|[?>]?[\d;]*[Rc])|\x1b\](?:10|11|12);rgb:[\da-f/]+(?:\x07|\x1b\\))+$/i.test(data)) {
+        t.lastInput = Date.now();
+        t.draft = !/[\r\x03]$/.test(data);
+        this.signal(id, 'input', data);
+      }
       t.proc.write(data);
     }
   }
@@ -156,6 +171,8 @@ export class TerminalManager {
     const clean = text.replace(/\r\n/g, '\n').replace(/\x1b\[20[01]~/g, '');
     this.drain(t);
     t.mark = t.total;
+    t.lastInput = Date.now();
+    t.draft = true;
     for (const c of t.clients) if (c.readyState === 1) c.send(JSON.stringify({ type: 'mark', id }));
     t.proc.write(`\x1b[200~${clean}\x1b[201~`);
     if (submit) {
@@ -175,20 +192,22 @@ export class TerminalManager {
     try { t.proc.resize(cols, rows); } catch {}
   }
 
-  kill(id) {
+  kill(id, requireSave = false) {
     const t = this.terms.get(id);
     if (!t) return;
-    clearTimeout(t.timer);
     if (t.dirty && t.transcript) {
       try {
         fs.mkdirSync(path.dirname(t.transcript), { recursive: true });
         fs.writeFileSync(t.transcript, t.buffer);
-      } catch {}
+        this.saved(id, true);
+      } catch { if (requireSave) return false; }
     }
+    clearTimeout(t.timer);
     t.clients.clear();
     try { t.proc.kill(); } catch {}
     this.terms.delete(id);
     this.signal(id, 'stop');
+    return true;
   }
 
   status() {

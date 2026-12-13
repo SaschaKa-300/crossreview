@@ -19,8 +19,15 @@ Windows. Your settings live in `%USERPROFILE%\.crossreview`, so a newer zip keep
 
 ## Keeping memory use down
 
-In **Settings**, enable **Start only the developer in new threads**. Click **Start reviewers** when you need them.
-Switching threads keeps agents running. Use **Stop agent…** in a pane menu to free memory and keep its transcript.
+New threads start only the developer by default. Click **Start reviewers** when you need them.
+In **Settings**, **Idle background agents** defaults to two and **Sleep after** to five minutes. Set the limit to
+zero for the lowest idle memory use. Low memory or **Mark complete** releases eligible agents sooner.
+Open a sleeping thread to resume it. Active work, permissions and conversations without reliable resume information
+can keep processes running. **Stop agent…** in a pane menu ends a process and keeps the transcript.
+
+The portable build imports `threads.json` into `threads.sqlite` once and retains the original JSON as a backup.
+Use **Show more threads** in the Threads tab to browse older history.
+
 Crossreview watches the current repo for changes. Choose **Show other repositories** in Changes to watch more.
 
 ## What the agents need

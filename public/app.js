@@ -124,11 +124,27 @@ function connect() {
         inbox.receive(msg);
         if (pane && msg.state === 'reviewed' && S.loop?.phase === 'reviewing') pollReviews();
         break;
+      case 'reopen':
+        if (S.thread === msg.thread) {
+          for (const [id, p] of Object.entries(S.panes)) if (p.stopped) attachPane(id);
+        }
+        break;
+      case 'snapshot':
+        if (pane) {
+          pane.term.options.disableStdin = true;
+          pane.el.classList.remove('missing');
+          pane.notice.classList.add('hidden');
+          pane.term.reset();
+          pane.term.write(msg.data);
+        }
+        break;
       case 'stopped':
         if (pane) {
           pane.stopped = true;
-          pane.el.classList.add('missing');
-          pane.notice.replaceChildren(h('button', { onclick: () => attachPane(pane.agent.id, true) }, 'Start ' + pane.agent.name));
+          pane.asleep = msg.asleep;
+          pane.term.options.disableStdin = true;
+          pane.el.classList.toggle('missing', !msg.history);
+          pane.notice.replaceChildren(h('button', { onclick: () => attachPane(pane.agent.id, true) }, (msg.asleep ? 'Resume ' : 'Start ') + pane.agent.name));
           pane.notice.classList.remove('hidden');
           inbox.status();
           updateReviewAction();
@@ -137,6 +153,7 @@ function connect() {
       case 'replay':
         if (pane) {
           pane.stopped = false;
+          pane.asleep = false;
           pane.exited = false;
           inbox.status();
           updateReviewAction();
@@ -148,7 +165,8 @@ function connect() {
           $('.cwd', pane.el).title = msg.cwd;
           renderRoles();
           pane.reply = null;
-          pane.term.reset();
+          if (!msg.append) pane.term.reset();
+          pane.term.options.disableStdin = false;
           pane.marker = null;
           if (msg.markOffset != null) {
             pane.term.write(msg.data.slice(0, msg.markOffset), () => { pane.marker = pane.term.registerMarker(0); });
@@ -176,7 +194,12 @@ function connect() {
         break;
       case 'thread': {
         const t = msg.thread;
-        if (t.id === S.thread) { S.loop = t; renderLoop(); }
+        if (t.id === S.thread) {
+          const changeDev = S.loop?.dev !== t.dev;
+          S.loop = t;
+          if (changeDev && S.panes[t.dev]?.stopped && t.phase !== 'complete') attachPane(t.dev, true);
+          renderLoop();
+        }
         if (t.repo === S.repo) {
           const i = S.threads.findIndex((x) => x.id === t.id);
           if (t.archived) { if (i >= 0) S.threads.splice(i, 1); }
@@ -1214,6 +1237,8 @@ function settingsDialog() {
   const root = h('input', { value: c.workspaceRoot });
   const openAsTab = h('input', { type: 'checkbox', checked: c.openAs === 'tab' });
   const onDemand = h('input', { type: 'checkbox', checked: !!c.startOnDemand });
+  const idleLimit = h('input', { type: 'number', min: 0, max: 100, value: c.maxIdleAgents, style: { width: '70px' } });
+  const idleDelay = h('input', { type: 'number', min: 1, max: 1440, value: c.hibernateMinutes, style: { width: '70px' } });
   const autoSubmit = h('input', { type: 'checkbox', checked: c.autoSubmit });
   const inlineMax = h('input', { type: 'number', value: c.inlineDiffMaxLines, style: { width: '90px' } });
   const fontSize = h('input', { type: 'number', min: 8, max: 36, step: '0.5', value: localStorage.getItem('aw.fontSize') || (S.windows ? 14 : 12.5), style: { width: '70px' } });
@@ -1311,6 +1336,8 @@ function settingsDialog() {
         h('label', { class: 'check' }, 'Terminal font size', fontSize),
         S.windows && h('label', { class: 'check' }, openAsTab, 'Open in a browser tab on next launch'),
         h('label', { class: 'check' }, onDemand, 'Start only the developer in new threads'),
+        h('label', { class: 'check', title: 'Applies to idle agents that can safely resume. Low memory can put them to sleep sooner.' }, 'Idle background agents', idleLimit),
+        h('label', { class: 'check' }, 'Sleep after', idleDelay, 'min'),
         h('label', { class: 'check' }, autoSubmit, 'Press Enter after pasting prompts'),
         h('label', { class: 'check' }, 'Inline diffs up to', inlineMax, 'lines')),
       h('details', {}, h('summary', {}, 'Review prompts'),
@@ -1355,6 +1382,8 @@ function settingsDialog() {
       ...c,
       workspaceRoot: S.windows ? root.value.trim().replace(/^"(.*)"$/, '$1') : root.value,
       startOnDemand: onDemand.checked,
+      maxIdleAgents: Math.max(0, Math.min(100, Math.floor(idleLimit.valueAsNumber || 0))),
+      hibernateMinutes: Math.max(1, Math.min(1440, Math.floor(idleDelay.valueAsNumber || 5))),
       autoSubmit: autoSubmit.checked,
       ...(S.windows && { openAs: openAsTab.checked ? 'tab' : 'app' }),
       inlineDiffMaxLines: Number(inlineMax.value) || 300,
@@ -1376,6 +1405,7 @@ async function reloadState({ rebuild = false } = {}) {
   if (S.thread !== current) return;
   const agentsChanged = JSON.stringify(st.agents.map((a) => [a.id, a.name, a.color, a.cwd])) !== JSON.stringify(S.agents.map((a) => [a.id, a.name, a.color, a.cwd]));
   const reposChanged = JSON.stringify(st.repos.map((r) => [r.path, r.name, r.color, r.logo])) !== JSON.stringify(S.repos.map((r) => [r.path, r.name, r.color, r.logo]));
+  if (!S.config && st.config.startOnDemand && st.thread) S.activeId = st.thread.dev;
   S.config = st.config;
   S.home = st.home;
   S.sep = st.sep;
@@ -1450,7 +1480,9 @@ async function selectRepo(key) {
   $('#repo-menu').classList.add('hidden');
   S.repo = key;
   localStorage.setItem('aw.repo', key);
-  S.threads = (await api('GET', `/api/threads?repo=${encodeURIComponent(key)}`)).filter((t) => !t.archived);
+  const tabs = await api('GET', `/api/threads?open=1&repo=${encodeURIComponent(key)}`);
+  if (key !== S.repo) return;
+  S.threads = tabs;
   const last = localStorage.getItem(`aw.thread.${key}`);
   const pick = S.threads.find((t) => t.id === last) || S.threads[0];
   if (pick) await selectThread(pick.id);
@@ -1469,25 +1501,37 @@ const drafts = new Map();
 async function selectThread(id) {
   if (id === S.thread && Object.keys(S.panes).length) return;
   if (S.thread && S.pendingTitle != null) await saveThreadTitle(S.thread, S.pendingTitle);
-  if (S.thread) drafts.set(S.thread, $('#custom-line').value);
+  if (S.thread) {
+    const draft = $('#custom-line').value;
+    if (draft) drafts.set(S.thread, draft); else drafts.delete(S.thread);
+  }
   $('#custom-line').value = drafts.get(id) || '';
   send({ type: 'detach' });
+  const sameRepo = S.config && S.loop?.repo === S.repo;
   S.thread = id;
   const thread = await api('GET', `/api/threads/${id}`);
   if (S.thread !== id) return;
   S.loop = thread;
+  if (S.config?.startOnDemand) S.activeId = thread.dev;
   if (S.loop.repo !== S.repo) {
     // Opened from search in another repo.
     S.repo = S.loop.repo;
     localStorage.setItem('aw.repo', S.repo);
-    S.threads = (await api('GET', `/api/threads?repo=${encodeURIComponent(S.repo)}`)).filter((t) => !t.archived || t.id === id);
+    const tabs = await api('GET', `/api/threads?open=1&repo=${encodeURIComponent(S.repo)}`);
+    if (S.thread !== id) return;
+    S.threads = tabs;
   }
   localStorage.setItem(`aw.thread.${S.repo}`, id);
   if (!S.threads.some((t) => t.id === id)) S.threads.unshift(S.loop);
   S.loop.archived = false;
   S.pendingTitle = null;
   $('#task-title').value = S.loop.title || '';
-  await reloadState({ rebuild: true });
+  if (sameRepo && S.changeScope === S.repo) {
+    buildPanes();
+    renderLoop();
+    renderThreadTabs();
+    renderUsage();
+  } else await reloadState({ rebuild: true });
 }
 
 function renderThreadTabs() {
@@ -1583,24 +1627,31 @@ function openRepoMenu() {
   filter.focus();
 }
 
-let threadQueryTimer;
-async function loadThreadList() {
+let threadQuery = 0;
+async function loadThreadList(offset = 0) {
+  const request = ++threadQuery;
+  const pageSize = 40;
   const q = $('#thread-q').value.trim();
   const all = $('#thread-all').checked;
-  const url = `/api/threads?${all ? '' : `repo=${encodeURIComponent(S.repo)}&`}q=${encodeURIComponent(q)}`;
+  const url = `/api/threads?${all ? '' : `repo=${encodeURIComponent(S.repo)}&`}q=${encodeURIComponent(q)}&limit=${pageSize + 1}&offset=${offset}`;
   let list;
   try { list = await api('GET', url); } catch (e) { return toast(e.message, 'err'); }
-  S.allThreads = Object.fromEntries(list.map((t) => [t.id, t]));
+  if (request !== threadQuery || q !== $('#thread-q').value.trim()) return;
+  const more = list.length > pageSize;
+  list = list.slice(0, pageSize);
+  if (!offset) S.allThreads = {};
+  for (const t of list) S.allThreads[t.id] = t;
   const box = $('#thread-list');
-  box.innerHTML = '';
-  if (!list.length) { box.append(h('div', { class: 'empty' }, q ? 'No thread mentions that.' : 'No threads yet.')); return; }
+  if (!offset) box.replaceChildren();
+  $('.more-threads', box)?.remove();
+  if (!offset && !list.length) { box.append(h('div', { class: 'empty' }, q ? 'No thread mentions that.' : 'No threads yet.')); return; }
   const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const day = (ts) => {
     const d = new Date(ts), now = new Date();
     const diff = Math.floor((new Date(now.toDateString()) - new Date(d.toDateString())) / 864e5);
     return diff === 0 ? 'Today' : diff === 1 ? 'Yesterday' : diff < 7 ? 'This week' : d.toLocaleDateString([], { month: 'long', year: 'numeric' });
   };
-  let lastGroup = '';
+  let lastGroup = [...box.querySelectorAll('.group-label')].at(-1)?.textContent || '';
   for (const t of list) {
     const g = day(t.updatedAt);
     if (g !== lastGroup) { box.append(h('div', { class: 'group-label' }, g)); lastGroup = g; }
@@ -1617,6 +1668,8 @@ async function loadThreadList() {
         new Date(t.updatedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })].filter(Boolean).join(' · ')),
       t.snippet && !t.titleMatch ? snip : null));
   }
+  if (more) box.append(h('button', { class: 'ghost small more-threads',
+    onclick: () => loadThreadList(offset + pageSize) }, 'Show more threads'));
 }
 
 // ---------------------------------------------------------------- plan limits
@@ -1711,8 +1764,8 @@ function wireUi() {
     if (window.innerWidth <= 760 && e.target.closest('#workspace')) setSidebar(false);
     if (!e.target.closest('#repo-menu, #repo-switch')) $('#repo-menu').classList.add('hidden');
   });
-  $('#thread-q').addEventListener('input', debounce(loadThreadList, 200));
-  $('#thread-all').onchange = loadThreadList;
+  $('#thread-q').addEventListener('input', debounce(() => loadThreadList(), 200));
+  $('#thread-all').onchange = () => loadThreadList();
   $('#btn-palette').onclick = commands;
   $('#steps').onclick = roundDialog;
   $('#btn-roles').onclick = () => {

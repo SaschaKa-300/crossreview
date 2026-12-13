@@ -76,6 +76,9 @@ export const DEFAULT_CONFIG = {
   inlineDiffMaxLines: 300,
   // Press Enter after pasting a prompt into an agent.
   autoSubmit: true,
+  startOnDemand: true,
+  maxIdleAgents: 2,
+  hibernateMinutes: 5,
   defaultPush: 'git push',
   defaultDeploy: '',
   ignore: ['.git', 'node_modules', '.next', 'dist', 'build', '.venv', 'venv', '__pycache__', '.workbench', '.DS_Store', 'coverage', '.turbo', '.cache', 'target'],

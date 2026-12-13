@@ -1,10 +1,8 @@
 import fs from 'node:fs';
 import { currentReview } from '../public/review-text.js';
 import path from 'node:path';
-import { CONFIG_DIR, expandHome } from './config.js';
+import { expandHome } from './config.js';
 import { repoStatus, fullDiff, isInside } from './git.js';
-
-const THREADS_PATH = path.join(CONFIG_DIR, 'threads.json');
 
 function newId() {
   const d = new Date();
@@ -41,21 +39,6 @@ export function newThread({ repo = '*', root, title = '', prev = {} } = {}) {
 /** Kept for tests and older callers: a fresh loop is a fresh thread. */
 export function freshLoop(prev = {}, root = prev.root) {
   return newThread({ repo: prev.repo || '*', root, prev });
-}
-
-export function loadThreads() {
-  try {
-    return JSON.parse(fs.readFileSync(THREADS_PATH, 'utf8'));
-  } catch {
-    return {};
-  }
-}
-
-export function saveThreads(threads) {
-  fs.mkdirSync(CONFIG_DIR, { recursive: true });
-  const tmp = THREADS_PATH + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(threads, null, 2));
-  fs.renameSync(tmp, THREADS_PATH);
 }
 
 /** Folder where review files and diff snapshots live. Kept out of git via .git/info/exclude. */
