@@ -15,10 +15,10 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
 - **Layout.** Drag headers to reorder panes and dividers to resize them. Double-click a header to focus or restore.
   The layout menu offers columns, stacked panes and full screen. The pane menu controls zoom and collapse.
   Layouts are saved per repo in this browser. Choose System, Light or Dark in Settings.
-- **Inbox.** Open a permission prompt, finished review or failed schedule across threads. Desktop notifications are
-  optional in Settings and require an open browser window. The last 100 events are stored locally in
-  `~/.crossreview/inbox.json`. Working, Ready and Waiting are estimates from terminal activity. A quiet CLI
-  may still be working. Review ready means a nonempty review file exists.
+- **Inbox.** The footer only shows pending permission prompts, errors, ready reviews and failed schedules.
+  Open or dismiss an item to clear it. Answering a prompt, sending a review or retrying a schedule clears it too.
+  Find **Agent activity** with `Ctrl+K` (`⌘K` on Mac). Activity labels are estimates from terminal output.
+  Desktop notifications are optional in Settings and require an open browser window.
 - **Pictures and files.** Click the paperclip in a pane, paste a screenshot (`⌘V` / `Ctrl+V`) or drop pictures and files onto an agent pane. They are
   saved under `~/.crossreview/attachments/` and their path goes to the agent, as a terminal does when you drop a file,
   so Claude Code and Codex attach them as images.
@@ -33,6 +33,8 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
 - **Real terminals.** Each agent runs its actual CLI (`claude`, `codex`, `agy`, `copilot`, …) in a PTY inside your login shell, so
   auth, slash commands, permissions and keybindings behave exactly as in your normal terminal. Terminals keep running
   when you reload the tab or switch threads. When a CLI exits, use **Restart** to relaunch it. Choose **Replace with shell** in the pane menu for a plain shell. Review prompts only go to running agent panes.
+  To save memory, enable **Start only the developer in new threads** in Settings. Use **Start reviewers** when needed
+  and **Stop agent…** in a pane menu to end a process and keep its transcript.
 - **Agents remember their conversation.** Reopening a closed thread, or restarting the workbench, resumes each pane's
   conversation: Claude Code with `--resume <session id>` (the id is fixed when the pane starts and follows `/clear` or
   `/resume`), Codex with `codex resume <session id>` (from the open session file when available). On
@@ -46,15 +48,16 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   Markdown and HTML render automatically. **Source** shows the original file. Previews support inline CSS and embedded
   raster images. Scripts, linked assets and external navigation are disabled.
 - **Changes per repo.** Lists every file that differs from what you last pushed (uncommitted edits *and* local commits),
-  with +/- counts. Click a file to open its diff only when you want it.
+  with +/- counts. Crossreview watches the current repo while the window is visible. Choose **Show other repositories**
+  in Changes to include the rest. Click a file to open its diff.
 - **Review loop.**
   - Open the roles dropdown above the instructions to pick the **Dev** and **Reviewers**.
   - **Request review** pastes your saved review prompt into each reviewer, with the changed-file list and the diff
-    (inline if small, otherwise as a file path), plus an optional custom line. Reviewers are asked to write their
-    review to a file under `.workbench/`.
-  - **Send reviews** collects those review files and pastes them into the dev's terminal with your saved
-    "address the review" prompt and optional custom line. If a reviewer didn't write its file, its terminal output
-    since the request is grabbed instead and shown so you can trim it before sending.
+    (inline if small, otherwise as a file path), plus an optional custom line. Each reviewer replies in the terminal.
+  - **Send reviews** sends all paragraphs of each final reply to the developer. The default prompt puts a unique
+    marker on either side of the answer. If the markers are missing, check the editable preview. Choose
+    **Full terminal output** to recover anything missed, or select specific text in the terminal before sending.
+    You can also use **Send reply to dev…** in a reviewer’s pane menu outside a review round.
   - A round counter in the top bar tracks round 1, 2, 3… Click it to adjust or see the history. **New thread** starts at round 1.
 - **Commit / Push / Deploy** buttons per repo, with configurable commands. Output streams into the Jobs drawer.
   Deploy always asks for confirmation.
@@ -185,14 +188,15 @@ Everything is editable in ⚙ Settings (or `~/.crossreview/config.json`):
 - `enabled: false` hides an agent and stops its terminals without losing its settings.
 - `nameCommand` is the one-shot command used to name threads, with `{prompt}` where the prompt goes (e.g.
   `mycli --print {prompt}`). Built-in CLIs don't need it. Set `"autoNameThreads": false` to turn naming off.
-- Prompt variables. Review: `{{dev}} {{round}} {{changed_files}} {{diff}} {{diff_file}} {{review_file}} {{custom}}`.
+- Prompt variables. Review: `{{dev}} {{round}} {{changed_files}} {{diff}} {{diff_file}} {{review_id}} {{review_file}} {{custom}}`.
   Feedback: `{{round}} {{reviewers}} {{reviews}} {{custom}}`.
 - Push/deploy commands run in the repo folder through your login shell, so anything that works in your terminal works
   here.
 
 ## Where things are stored
 
-- Review files: `<repo>/.workbench/<thread-id>/round-N-review-<agent>.md`, plus a `round-N.diff` snapshot.
+- Diff snapshots live in `<repo>/.workbench/<thread-id>/round-N.diff`. Custom prompts using `{{review_file}}`
+  can still collect `round-N-review-<agent>.md` in that folder.
   `.workbench/` is added to the repo's `.git/info/exclude`, so it never shows up in your diffs.
 - Threads: `~/.crossreview/threads.json`. Terminal transcripts: `~/.crossreview/transcripts/`.
 - Claude Code panes are started with `--settings` pointing to a small status line script that records the plan-limit

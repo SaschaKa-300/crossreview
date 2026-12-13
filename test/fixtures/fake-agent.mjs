@@ -13,7 +13,10 @@ let line = '';
 process.stdin.on('data', (d) => {
   for (const ch of d.toString().replace(/\x1b\[20[01]~/g, '')) {
     if (ch === '\r' || ch === '\n') {
-      if (line) process.stdout.write(`\r\nyou said: ${line}\r\n> `);
+      const review = args.includes('--reviewer') && line.match(/"End review ([a-f0-9]{8})"/);
+      if (review) {
+        process.stdout.write(`\r\nReview ${review[1]}\r\nFirst finding.\r\n\r\nSecond finding.\r\n\r\nLast paragraph.\r\nEnd review ${review[1]}\r\n> `);
+      } else if (line) process.stdout.write(`\r\nyou said: ${line}\r\n> `);
       line = '';
     } else if (ch === '\x03') process.exit(0);
     else { line += ch; process.stdout.write(ch); }

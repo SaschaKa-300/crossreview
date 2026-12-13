@@ -1,6 +1,6 @@
 import { icon } from './icons.js';
 
-export function workspace({ $, h, S, setActive, restartPane, toast }) {
+export function workspace({ $, h, S, setActive, restartPane, stopPane, toast, sendFrom }) {
   const wrap = $('#panes');
   const media = matchMedia('(prefers-color-scheme: light)');
   const menu = h('div', { popover: 'auto', class: 'popup' });
@@ -125,6 +125,11 @@ export function workspace({ $, h, S, setActive, restartPane, toast }) {
   function bind(id) {
     const p = S.panes[id];
     const head = $('.pane-head', p.el);
+    if (pref.order.length > 1) {
+      $('.pname', head).after(h('button', { class: 'ghost switch-agent', title: 'Switch agent',
+        'aria-label': 'Switch agent', onclick: (e) => popup(e.currentTarget,
+          S.agents.map((a, i) => [`${a.name}   Alt+${i + 1}`, () => setActive(a.id), a.id === id])) }, icon('down', 13)));
+    }
     head.ondblclick = (e) => {
       if (e.target.closest('button')) return;
       setActive(id);
@@ -162,8 +167,10 @@ export function workspace({ $, h, S, setActive, restartPane, toast }) {
         layout(); save();
         setActive(pref.order.find((a) => !pref.closed.includes(a)));
       }],
+      !p.stopped && id !== S.loop?.dev && !p.shellOnly && ['Send reply to dev…', () => sendFrom(id)],
       ['Zoom in', () => zoom(id, 1)], ['Zoom out', () => zoom(id, -1)], ['Reset zoom', () => zoom(id, 0)],
-      ['Restart agent', () => restartPane(id)], ['Replace with shell', () => restartPane(id, true)],
+      !p.stopped && ['Restart agent', () => restartPane(id)], ['Replace with shell', () => restartPane(id, true)],
+      !p.stopped && !p.exited && ['Stop agent…', () => stopPane(id)],
     ]);
     if (pref.fonts[id]) p.term.options.fontSize = pref.fonts[id];
   }

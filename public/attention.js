@@ -3,6 +3,7 @@ const labels = { idle: 'Idle', working: 'Working', reviewing: 'Reviewing', ready
 
 export function attention({ $, h, S, api, modal, toast, selectThread, setActive, agentName, schedules, basename }) {
   let states = {}, events = [], list;
+  const notifications = new Map();
   const title = (e) => [e.agent && agentName(e.agent), labels[e.kind]].filter(Boolean).join(' · ');
   const relative = (at) => {
     const m = Math.floor((Date.now() - at) / 60000);
@@ -22,16 +23,23 @@ export function attention({ $, h, S, api, modal, toast, selectThread, setActive,
   }
 
   function render() {
-    const count = events.filter((e) => !e.read).length;
+    const pending = events.filter((e) => !e.read);
+    const count = pending.length;
+    for (const [id, notification] of notifications) {
+      if (!pending.some((e) => e.id === id)) { notification.close(); notifications.delete(id); }
+    }
+    const summary = $('#agent-summary');
+    summary.classList.toggle('hidden', !count);
+    summary.textContent = count ? count + (count === 1 ? ' needs attention' : ' need attention') : '';
     $('#inbox-count').textContent = count || '';
     $('#btn-inbox').title = count ? `Inbox · ${count} unread` : 'Inbox';
     if (!list?.isConnected) return;
     list.replaceChildren();
-    if (!events.length) list.append(h('div', { class: 'empty' }, 'You’re all caught up'));
-    if (count) list.append(h('button', { class: 'ghost small', onclick: () => read('all') }, 'Mark all read'));
-    for (const e of events) {
+    if (!count) list.append(h('div', { class: 'empty' }, 'You’re all caught up'));
+    if (count) list.append(h('button', { class: 'ghost small', onclick: () => read('all') }, 'Dismiss all'));
+    for (const e of pending) {
       const repo = e.repo === '*' ? 'All repos' : basename(e.repo);
-      list.append(h('button', { class: 'ghost inbox-row ' + (e.read ? '' : 'unread'), onclick: () => jump(e) },
+      list.append(h('button', { class: 'ghost inbox-row unread', onclick: () => jump(e) },
         h('span', { class: 'state', 'data-state': e.kind }, title(e)),
         h('span', { class: 'event-context' }, [repo, e.title || 'Untitled thread', e.kind === 'reviewed' && 'Round ' + e.round].filter(Boolean).join(' · ')),
         h('time', { title: new Date(e.at).toLocaleString() }, relative(e.at))));
@@ -44,18 +52,19 @@ export function attention({ $, h, S, api, modal, toast, selectThread, setActive,
     render();
   }
 
+  const busy = (thread) => Object.entries(states).some(([id, value]) =>
+    id.startsWith(thread + '|') && (value === 'working' || value === 'reviewing'));
+
   function status() {
+    const tabs = $('#thread-tabs').children;
+    S.threads.forEach((t, i) => tabs[i]?.querySelector('.live')?.classList.toggle('hidden', !busy(t.id)));
     for (const [id, pane] of Object.entries(S.panes)) {
       const value = states[S.thread + '|' + id] || 'idle';
       const node = $('.state', pane.el);
       node.dataset.state = value;
-      node.textContent = labels[value];
+      node.textContent = pane.stopped ? 'Stopped' : labels[value];
       node.title = value === 'ready' ? 'No recent terminal output' : labels[value];
     }
-    const working = Object.values(states).filter((s) => ['working', 'reviewing'].includes(s)).length;
-    const waiting = Object.values(states).filter((s) => ['waiting', 'error'].includes(s)).length;
-    $('#agent-summary').textContent = waiting ? waiting + (waiting === 1 ? ' needs attention' : ' need attention') : working ? working + ' working' : 'Agents idle';
-    $('#agent-summary').classList.toggle('warn', !!waiting);
   }
 
   async function agents() {
@@ -83,6 +92,8 @@ export function attention({ $, h, S, api, modal, toast, selectThread, setActive,
     if (!e || localStorage.getItem('aw.notify') !== '1' || document.hasFocus()) return;
     if (window.Notification?.permission === 'granted') {
       const n = new Notification('Crossreview', { body: title(e), tag: e.id });
+      notifications.set(e.id, n);
+      n.onclose = () => notifications.delete(e.id);
       n.onclick = () => { window.focus(); jump(e); n.close(); };
     }
   }
@@ -91,6 +102,6 @@ export function attention({ $, h, S, api, modal, toast, selectThread, setActive,
     render(); status();
   }
   $('#btn-inbox').onclick = show;
-  $('#agent-summary').onclick = agents;
-  return { receive, load, status, show };
+  $('#agent-summary').onclick = show;
+  return { receive, load, status, show, busy, agents, reviewed: (id) => states[id] === 'reviewed' };
 }

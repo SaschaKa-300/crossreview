@@ -22,7 +22,7 @@ async function until(fn, ms, what) {
   throw new Error(`timed out waiting for ${what}; last: ${last}`);
 }
 
-test('chat, auto-name, diff and commit with a fake agent', { timeout: 120000 }, async () => {
+test('chat, auto-name, diff, commit and terminal review with fake agents', { timeout: 120000 }, async () => {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cr-e2e-')));
   const home = path.join(tmp, 'home');
   const ws = path.join(tmp, 'ws');
@@ -49,7 +49,8 @@ test('chat, auto-name, diff and commit with a fake agent', { timeout: 120000 }, 
   }
   fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
     workspaceRoot: ws,
-    agents: [{ id: 'fake', name: 'Fake', command, nameCommand: `${command} -p {prompt}`, enabled: true }],
+    agents: [{ id: 'fake', name: 'Fake', command, nameCommand: `${command} -p {prompt}`, enabled: true },
+      { id: 'check', name: 'Checker', command: `${command} --reviewer`, enabled: true }],
   }));
 
   const port = 20000 + Math.floor(Math.random() * 20000);
@@ -141,10 +142,46 @@ test('chat, auto-name, diff and commit with a fake agent', { timeout: 120000 }, 
     assert.ok((await api('GET', '/api/inbox')).events.find((e) => e.id === alert.id).read);
     await api('DELETE', `/api/schedules/${bad.id}`);
 
+    // No browser or review files. A complete terminal answer should survive
+    // a preview, reach the developer intact and resolve its alert.
+    const checker = `${thread.id}|check`;
+    let reviewOut = '';
+    sock.on('message', (m) => {
+      const x = JSON.parse(m);
+      if (x.id === checker && x.type === 'output') reviewOut += x.data;
+    });
+    sock.send(JSON.stringify({ type: 'attach', id: checker, cols: 120, rows: 30 }));
+    await until(() => reviewOut.includes('FAKE READY'), 30000, 'reviewer start');
+    const loop = (action) => `/api/loop/${action}?t=${thread.id}`;
+    await api('POST', loop('review'), { reviewers: ['check'] });
+    const expected = 'First finding.\n\nSecond finding.\n\nLast paragraph.';
+    if (IS_WIN) {
+      // ConPTY can represent newlines as cursor moves. Use the same message
+      // the browser sends once xterm has rendered the reply.
+      await until(() => reviewOut.includes('Last paragraph.'), 15000, 'reviewer output');
+      const t = await api('GET', `/api/threads/${thread.id}`);
+      sock.send(JSON.stringify({ type: 'review-ready', id: checker, reviewId: t.history.at(-1).reviewId, text: expected }));
+    }
+    const text = await until(async () => (await api('GET', loop('reviews'))).check?.text, 20000, 'terminal review');
+    assert.equal(text, expected);
+    const ready = async () => (await api('GET', '/api/inbox')).events.some((e) => e.kind === 'reviewed' && e.agent === 'check');
+    const draft = await api('POST', loop('feedback'), { preview: true });
+    assert.ok(draft.prompt.includes(text));
+    assert.ok(await ready());
+    let devOut = '';
+    sock.on('message', (m) => {
+      const x = JSON.parse(m);
+      if (x.id === id && x.type === 'output') devOut += x.data;
+    });
+    await api('POST', loop('feedback'), {});
+    await until(() => /First finding\.[\s\S]*Second finding\.[\s\S]*Last paragraph\./.test(devOut), 15000, 'all findings in developer pane');
+    assert.ok(!await ready());
+    assert.equal((await api('GET', `/api/threads/${thread.id}`)).round, 2);
+
     // An explicit plain shell must never receive review text as executable input.
     await api('POST', '/api/terminal/restart', { id, shellOnly: true });
     await assert.rejects(api('POST', `/api/loop/feedback?t=${thread.id}`, { text: 'comments' }), /Start Fake/);
-    assert.equal((await api('GET', `/api/threads/${thread.id}`)).round, 1);
+    assert.equal((await api('GET', `/api/threads/${thread.id}`)).round, 2);
   } finally {
     sock?.close();
     server.kill();

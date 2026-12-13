@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { currentReview } from '../public/review-text.js';
 import path from 'node:path';
 import { CONFIG_DIR, expandHome } from './config.js';
 import { repoStatus, fullDiff, isInside } from './git.js';
@@ -98,44 +99,38 @@ export async function collectChanges(repos, loop) {
   return result;
 }
 
-export async function buildReviewPrompts(cfg, repos, loop, { reviewers, custom, agentCwd }) {
+export async function buildReviewPrompts(cfg, repos, loop, { reviewers, custom, agentCwd, reviewId }) {
   const changes = await collectChanges(repos, loop);
   const dir = workDir(cfg, loop);
   const devName = cfg.agents.find((a) => a.id === loop.dev)?.name || loop.dev;
-
-  const fileLines = [];
   let diffText = '';
   for (const { repo, status } of changes) {
-    fileLines.push(`${displayPath(repo.path, agentCwd)} (branch ${status.branch}):`);
-    for (const f of status.files) {
-      const abs = path.join(repo.path, f.path);
-      const tag = { A: 'added', D: 'deleted', R: 'renamed', '?': 'new' }[f.status] || 'modified';
-      fileLines.push(`  - ${displayPath(abs, agentCwd)} (${tag}${f.add || f.del ? `, +${f.add} -${f.del}` : ''})`);
-    }
-    const d = await fullDiff(repo.path).catch(() => '');
+    const d = await fullDiff(repo.path, status).catch(() => '');
     if (d) diffText += `# repo: ${repo.path}\n${d}\n`;
   }
-  if (!changes.length) fileLines.push('(no uncommitted or unpushed changes found in the selected repos)');
-
   const diffPath = path.join(dir, `round-${loop.round}.diff`);
-  fs.writeFileSync(diffPath, diffText);
+  await fs.promises.writeFile(diffPath, diffText);
   const diffLines = diffText.split('\n').length;
-  const diffVar = !diffText
-    ? ''
-    : diffLines <= (cfg.inlineDiffMaxLines ?? 300)
-      ? 'Diff:\n```diff\n' + diffText.trimEnd() + '\n```'
-      : `The full diff (${diffLines} lines) is in ${displayPath(diffPath, agentCwd)}`;
-
   const prompts = {};
   for (const id of reviewers) {
-    const rf = reviewFile(cfg, loop, id);
+    const cwd = typeof agentCwd === 'function' ? agentCwd(id) : agentCwd;
+    const fileLines = [];
+    for (const { repo, status } of changes) {
+      fileLines.push(`${displayPath(repo.path, cwd)} (branch ${status.branch}):`);
+      for (const f of status.files) {
+        const abs = path.join(repo.path, f.path);
+        const tag = { A: 'added', D: 'deleted', R: 'renamed', '?': 'new' }[f.status] || 'modified';
+        fileLines.push(`  - ${displayPath(abs, cwd)} (${tag}${f.add || f.del ? `, +${f.add} -${f.del}` : ''})`);
+      }
+    }
+    const diffVar = !diffText ? '' : diffLines <= (cfg.inlineDiffMaxLines ?? 300)
+      ? 'Diff:\n```diff\n' + diffText.trimEnd() + '\n```'
+      : `The full diff (${diffLines} lines) is in ${displayPath(diffPath, cwd)}`;
     prompts[id] = fill(cfg.prompts.review, {
-      dev: devName,
-      round: loop.round,
-      changed_files: fileLines.join('\n'),
-      diff: diffVar,
-      diff_file: displayPath(diffPath, agentCwd),
-      review_file: displayPath(rf, agentCwd),
+      dev: devName, round: loop.round, review_id: reviewId,
+      changed_files: fileLines.join('\n') || '(no uncommitted or unpushed changes found in the selected repos)',
+      diff: diffVar, diff_file: displayPath(diffPath, cwd),
+      review_file: displayPath(path.join(dir, `round-${loop.round}-review-${id}.md`), cwd),
       custom: custom || '',
     });
   }
@@ -143,7 +138,7 @@ export async function buildReviewPrompts(cfg, repos, loop, { reviewers, custom, 
 }
 
 export function reviewStatus(cfg, loop, round = loop.round) {
-  const dir = workDir(cfg, loop);
+  const dir = path.join(path.resolve(expandHome(loop.root || cfg.workspaceRoot || '~')), '.workbench', loop.taskId || loop.id);
   const out = {};
   for (const id of new Set([...(loop.reviewers || []), ...cfg.agents.map((a) => a.id)])) {
     if (id === loop.dev) continue;
@@ -159,13 +154,13 @@ export function reviewStatus(cfg, loop, round = loop.round) {
 }
 
 export function buildFeedbackPrompt(cfg, loop, { reviewers, custom, overrides = {} }) {
-  const status = reviewStatus(cfg, loop);
+  const status = currentReview(loop)?.terminalOnly || reviewers.every((id) => Object.hasOwn(overrides, id)) ? {} : reviewStatus(cfg, loop);
   const blocks = [];
   const used = [];
   for (const id of reviewers) {
     const name = cfg.agents.find((a) => a.id === id)?.name || id;
     let text = overrides[id];
-    if (!text && status[id]?.ready) text = fs.readFileSync(status[id].path, 'utf8');
+    if (!Object.hasOwn(overrides, id) && status[id]?.ready) text = fs.readFileSync(status[id].path, 'utf8');
     if (!text || !text.trim()) continue;
     used.push(name);
     blocks.push(`### Review from ${name}\n\n${text.trim()}`);

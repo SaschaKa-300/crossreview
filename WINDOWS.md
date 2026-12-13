@@ -17,6 +17,12 @@ Crossreview and its agents. Double-clicking the start file again while it's runn
 The zip has its own Node.js, so you don't need to install Node, npm or any build tools. Nothing is installed in
 Windows. Your settings live in `%USERPROFILE%\.crossreview`, so a newer zip keeps them.
 
+## Keeping memory use down
+
+In **Settings**, enable **Start only the developer in new threads**. Click **Start reviewers** when you need them.
+Switching threads keeps agents running. Use **Stop agent…** in a pane menu to free memory and keep its transcript.
+Crossreview watches the current repo for changes. Choose **Show other repositories** in Changes to watch more.
+
 ## What the agents need
 
 Crossreview runs the agent CLIs you already use, in PowerShell (PowerShell 7 if you have it, else Windows PowerShell).
@@ -54,8 +60,8 @@ Git must be on your PATH for the Changes list, diffs and commits.
 
 ## Working on a laptop
 
-Double-click a pane header or choose **Focus** in the layout menu to give one terminal the full workspace. Select another agent above the terminal or use
-`Alt+1` through `Alt+9`. In a narrow window, these agent tabs appear automatically. Hide the sidebar or widen
+Double-click a pane header or choose **Focus** in the layout menu to give one terminal the full workspace. When one pane is visible, use the arrow next to its name or
+`Alt+1` through `Alt+9` to switch agents. Hide the sidebar or widen
 the window to see more columns. The Windows terminal font defaults to 14 px and changes immediately after saving.
 
 Use the paperclip to attach files, or paste a screenshot with `Ctrl+V`. Open the pane menu and choose

@@ -5,6 +5,9 @@ import pty from 'node-pty';
 import { cleanEnv, defaultShell, agentLaunchScript, terminalArgs } from './env.js';
 
 const SCROLLBACK_BYTES = 400_000;
+// Trim in batches. Slicing a large concatenated string for every tiny TUI
+// update would copy the whole scrollback on the hot path.
+const TRIM_AT = SCROLLBACK_BYTES + 32768;
 
 /**
  * One persistent terminal per agent. The terminal outlives browser reloads:
@@ -15,21 +18,48 @@ export class TerminalManager {
     this.signal = signal;
     this.terms = new Map(); // id -> { proc, buffer, clients:Set, cols, rows, cwd, command, exited, transcript }
     // Save output to disk every few seconds so threads can be reopened and searched later.
-    this.flusher = setInterval(() => this.flushAll(), 5000);
+    this.flusher = setInterval(() => this.flushAll(), 15000);
     this.flusher.unref?.();
   }
 
-  flush(t) {
-    if (!t.transcript || !t.dirty) return;
-    t.dirty = false;
+  // Keep the periodic disk writes off the terminal input path. On close the
+  // final synchronous save wins even if a checkpoint is still in flight.
+  async checkpoint(t) {
+    if (!t.transcript || !t.dirty || t.writing) return;
+    t.writing = true;
+    const total = t.total;
+    const data = t.buffer;
+    const file = t.transcript + '.' + t.proc.pid + '.tmp';
     try {
-      fs.mkdirSync(path.dirname(t.transcript), { recursive: true });
-      fs.writeFileSync(t.transcript, t.buffer);
-    } catch {}
+      await fs.promises.mkdir(path.dirname(file), { recursive: true });
+      await fs.promises.writeFile(file, data);
+      if (this.terms.get(t.id) === t) {
+        fs.renameSync(file, t.transcript);
+        if (total === t.total) t.dirty = false;
+      } else await fs.promises.unlink(file);
+    } catch { /* Retry dirty transcripts at the next checkpoint. */ }
+    finally { t.writing = false; }
   }
 
   flushAll() {
-    for (const t of this.terms.values()) this.flush(t);
+    for (const t of this.terms.values()) this.checkpoint(t);
+  }
+
+  // Coalesce small writes from TUI redraws. Flush before replay, prompt
+  // markers and exits so the resulting stream stays in byte order.
+  drain(t) {
+    if (!t.pending) return;
+    clearTimeout(t.timer);
+    const data = t.pending;
+    t.pending = '';
+    if (!t.clients.size) return;
+    const frame = JSON.stringify({ type: 'output', id: t.id, data });
+    for (const c of t.clients) if (c.readyState === 1) c.send(frame);
+  }
+
+  async transcript(id, file) {
+    const t = this.terms.get(id);
+    return t ? t.buffer : fs.promises.readFile(file, 'utf8');
   }
 
   shell() {
@@ -64,19 +94,27 @@ export class TerminalManager {
     const args = terminalArgs(command ? agentLaunchScript(command, name || id) : '');
     const env = cleanEnv(extraEnv);
     const proc = pty.spawn(shell, args, { name: 'xterm-256color', cols, rows, cwd: dir, env });
-    const term = { id, proc, startedAt: Date.now(), buffer: previous, total: previous.length, transcript, dirty: !!previous, mark: null, clients: new Set(), cols, rows, cwd: dir, command, exited: false, lastOutput: Date.now() };
+    const term = { id, proc, startedAt: Date.now(), scrollback: previous, get buffer() { return this.scrollback.slice(-SCROLLBACK_BYTES); }, pending: '', total: previous.length, transcript, dirty: !!previous, mark: null, clients: new Set(), cols, rows, cwd: dir, command, exited: false, lastOutput: Date.now() };
     proc.onData((data) => {
       if (this.terms.get(id) !== term) return;
       this.signal(id, 'output', data);
-      term.buffer += data;
+      term.scrollback += data;
       term.total += data.length;
-      if (term.buffer.length > SCROLLBACK_BYTES) term.buffer = term.buffer.slice(-SCROLLBACK_BYTES);
+      if (term.scrollback.length > TRIM_AT) term.scrollback = term.buffer;
       term.lastOutput = Date.now();
       term.dirty = true;
-      for (const c of term.clients) if (c.readyState === 1) c.send(JSON.stringify({ type: 'output', id, data }));
+      if (term.clients.size) {
+        if (!term.pending) {
+          const visible = [...term.clients].some((c) => !c.visible || c.visible.has(id));
+          term.timer = setTimeout(() => this.drain(term), visible ? 12 : 200);
+        }
+        term.pending += data;
+        if (term.pending.length >= 32768) this.drain(term);
+      }
     });
     proc.onExit(({ exitCode }) => {
       if (this.terms.get(id) !== term) return;
+      this.drain(term);
       this.signal(id, 'exit', exitCode);
       term.exited = true;
       term.exitCode = exitCode;
@@ -90,6 +128,7 @@ export class TerminalManager {
   attach(id, ws) {
     const t = this.terms.get(id);
     if (!t) return;
+    this.drain(t);
     t.clients.add(ws);
     // markOffset: where in the replayed output the last prompt was pasted, so the client can
     // recreate its "output since the prompt" marker after a page reload.
@@ -115,6 +154,7 @@ export class TerminalManager {
     const t = this.terms.get(id);
     if (!t || t.exited) return false;
     const clean = text.replace(/\r\n/g, '\n').replace(/\x1b\[20[01]~/g, '');
+    this.drain(t);
     t.mark = t.total;
     for (const c of t.clients) if (c.readyState === 1) c.send(JSON.stringify({ type: 'mark', id }));
     t.proc.write(`\x1b[200~${clean}\x1b[201~`);
@@ -129,6 +169,7 @@ export class TerminalManager {
   resize(id, cols, rows) {
     const t = this.terms.get(id);
     if (!t || t.exited || !cols || !rows) return;
+    if (t.cols === cols && t.rows === rows) return;
     t.cols = cols;
     t.rows = rows;
     try { t.proc.resize(cols, rows); } catch {}
@@ -137,7 +178,13 @@ export class TerminalManager {
   kill(id) {
     const t = this.terms.get(id);
     if (!t) return;
-    this.flush(t);
+    clearTimeout(t.timer);
+    if (t.dirty && t.transcript) {
+      try {
+        fs.mkdirSync(path.dirname(t.transcript), { recursive: true });
+        fs.writeFileSync(t.transcript, t.buffer);
+      } catch {}
+    }
     t.clients.clear();
     try { t.proc.kill(); } catch {}
     this.terms.delete(id);

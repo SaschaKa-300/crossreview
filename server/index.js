@@ -3,12 +3,15 @@ import { splitCommand } from './command.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { loadConfig, saveConfig, resolveRepos, expandHome, CONFIG_PATH, CONFIG_DIR, DEFAULT_PROMPTS, AGENT_PRESETS, activeAgents } from './config.js';
 import { preview } from './preview.js';
+import { Changes } from './changes.js';
+import { currentReview } from '../public/review-text.js';
 import { Activity } from './activity.js';
 import { TerminalManager } from './pty.js';
 import { repoStatus, fileDiff, isInside } from './git.js';
@@ -39,7 +42,16 @@ const activity = new Activity(path.join(CONFIG_DIR, 'inbox.json'), broadcast, th
 const terms = new TerminalManager((...args) => activity.signal(...args));
 const jobs = new JobRunner(broadcast);
 
-const repos = () => resolveRepos(cfg);
+const changes = new Changes();
+const stopped = new Set();
+let cachedRepos, discoveredAt;
+function repos() {
+  if (!cachedRepos || Date.now() - discoveredAt > 5000) {
+    cachedRepos = resolveRepos(cfg);
+    discoveredAt = Date.now();
+  }
+  return cachedRepos;
+}
 const workspaceRoot = () => path.resolve(expandHome(cfg.workspaceRoot || '~'));
 // A repo space is one repo (key = its path) or "*" = all repos under the workspace root.
 // Each space holds any number of threads; each thread has its own three agent terminals
@@ -90,12 +102,15 @@ function launchSpec(agent, ws, shellOnly = false) {
   return spec;
 }
 
+let scanningSessions = false;
 // Codex doesn't tell us its session id, so look at which session file each codex pane has open.
 setInterval(() => {
   const panes = terms.status()
     .filter((t) => !t.exited && t.command && kindOf(t.command) === 'codex')
     .map((t) => ({ termId: t.id, pid: t.pid, cwd: t.cwd, startedAt: t.startedAt }));
-  scanCodexSessions(panes).catch(() => {});
+  if (scanningSessions || !panes.length || cfg.resumeSessions === false) return;
+  scanningSessions = true;
+  scanCodexSessions(panes).catch(() => {}).finally(() => { scanningSessions = false; });
 }, 10000).unref();
 
 function noteInput(id) {
@@ -127,10 +142,9 @@ async function maybeAutoName(t) {
   saveThreads(threads);
   // Give the agent a moment to answer, so the transcript says what the work is about.
   await new Promise((r) => setTimeout(r, Number(process.env.CROSSREVIEW_NAME_DELAY_MS ?? 15000)));
-  terms.flushAll();
   const parts = (t.history || []).map((e) => e.custom || '').filter(Boolean);
   for (const a of cfg.agents) {
-    try { parts.push(stripAnsi(fs.readFileSync(transcriptPath(t.id, a.id), 'utf8')).slice(0, 4000)); } catch {}
+    try { parts.push(stripAnsi(await terms.transcript(`${t.id}|${a.id}`, transcriptPath(t.id, a.id))).slice(0, 4000)); } catch {}
   }
   const context = parts.join('\n\n').trim();
   if (!context) return;
@@ -158,6 +172,7 @@ const allowedRoots = () => [workspaceRoot(), ...repos().map((r) => r.path)];
 const isAllowed = (p) => allowedRoots().some((root) => isInside(root, p));
 const persistLoop = (ws) => {
   ws.thread.updatedAt = Date.now();
+  activity.reconcile(ws.thread);
   saveThreads(threads);
   broadcast({ type: 'thread', thread: ws.thread });
 };
@@ -183,7 +198,7 @@ app.use('/vendor/addon-web-links', express.static(path.join(ROOT, 'node_modules/
 
 const wrap = (fn) => (req, res) => Promise.resolve().then(() => fn(req, res)).catch((e) => res.status(400).json({ error: e.message }));
 
-app.get('/api/state', wrap((req, res) => {
+app.get('/api/state', wrap(async (req, res) => {
   // `t` selects the thread whose agents' working folders are reported; falls back to all repos.
   let ws;
   try { ws = wsOf(req); } catch { ws = { ...space('*'), repoKey: '*', key: '' }; }
@@ -198,11 +213,11 @@ app.get('/api/state', wrap((req, res) => {
     configPath: CONFIG_PATH,
     defaultPrompts: DEFAULT_PROMPTS,
     workspaceRoot: workspaceRoot(),
-    repos: repos().map((r) => ({ ...r, detectedLogo: !r.logo && r.exists && !!detectLogo(r.path) })),
+    repos: await Promise.all(repos().map(async (r) => ({ ...r, detectedLogo: !r.logo && r.exists && !!await detectLogo(r.path) }))),
     agents: activeAgents(cfg).map((a) => ({ ...a, cwd: agentCwd(a, ws) })),
     presets: AGENT_PRESETS,
     terminals: terms.status(),
-    jobs: jobs.list(),
+    jobs: req.query.jobs === '0' ? [] : jobs.list(),
   });
 }));
 
@@ -218,9 +233,11 @@ app.put('/api/config', wrap((req, res) => {
   }
   cfg = { ...cfg, ...next };
   saveConfig(cfg);
+  cachedRepos = null;
   // Stop the terminals of agents that were switched off or removed.
   const active = new Set(activeAgents(cfg).map((a) => a.id));
   for (const t of terms.status()) if (!active.has(parseTermId(t.id).agentId)) terms.kill(t.id);
+  activity.resolve((e) => e.agent && !active.has(e.agent));
   broadcast({ type: 'config-changed' });
   res.json({ ok: true });
 }));
@@ -241,6 +258,7 @@ app.post('/api/repos', wrap((req, res) => {
   delete e.hidden;
   if (req.body.name) e.name = req.body.name;
   saveConfig(cfg);
+  cachedRepos = null;
   broadcast({ type: 'config-changed' });
   res.json({ ok: true, path: p });
 }));
@@ -261,6 +279,7 @@ app.post('/api/repos/many', wrap((req, res) => {
     added.push(p);
   }
   saveConfig(cfg);
+  cachedRepos = null;
   broadcast({ type: 'config-changed' });
   res.json({ added });
 }));
@@ -278,6 +297,7 @@ app.patch('/api/repos', wrap((req, res) => {
     }
   }
   saveConfig(cfg);
+  cachedRepos = null;
   broadcast({ type: 'config-changed' });
   res.json({ ok: true });
 }));
@@ -289,16 +309,25 @@ const LOGO_CANDIDATES = [
   'public/apple-touch-icon.png', 'app/icon.svg', 'app/icon.png', 'src/app/icon.svg', 'src/app/icon.png', 'static/logo.png',
   'static/favicon.png', 'src/assets/logo.svg', 'src/assets/logo.png', 'public/favicon.ico', 'app/favicon.ico', 'src/app/favicon.ico',
 ];
-function detectLogo(repoPath) {
-  for (const c of LOGO_CANDIDATES) {
-    const f = path.join(repoPath, c);
-    try { if (fs.statSync(f).size < 1_000_000) return f; } catch {}
-  }
-  return null;
+const logos = new Map();
+async function detectLogo(repoPath) {
+  const prior = logos.get(repoPath);
+  if (prior && prior.until > Date.now()) return prior.value;
+  const value = (async () => {
+    for (const c of LOGO_CANDIDATES) {
+      const file = path.join(repoPath, c);
+      const stat = await fs.promises.stat(file).catch(() => null);
+      if (stat?.isFile() && stat.size < 1_000_000) return file;
+    }
+    return null;
+  })();
+  if (logos.size >= 500) logos.delete(logos.keys().next().value);
+  logos.set(repoPath, { until: Date.now() + 300000, value });
+  return value;
 }
-app.get('/api/repo-logo', (req, res) => {
+app.get('/api/repo-logo', async (req, res) => {
   const repo = repos().find((r) => r.path === req.query.repo);
-  const f = repo && detectLogo(repo.path);
+  const f = repo && await detectLogo(repo.path);
   if (!f) return res.status(404).end();
   res.set('Cache-Control', 'max-age=300');
   res.sendFile(f);
@@ -355,7 +384,8 @@ app.get('/api/file', wrap(async (req, res) => {
 
 // ---- Git
 app.get('/api/changes', wrap(async (req, res) => {
-  const list = await Promise.all(repos().map(async (r) => {
+  const scope = req.query.t ? wsOf(req).repos : repos();
+  const list = await Promise.all(scope.map(async (r) => {
     if (!r.exists) return { ...r, error: 'folder not found' };
     try { return { ...r, ...(await repoStatus(r.path)) }; } catch (e) { return { ...r, error: e.message }; }
   }));
@@ -392,26 +422,26 @@ const stripAnsi = (s) => s
   .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '')
   .replace(/[ \t]{2,}/g, ' ');
 
-function searchText(t) {
+async function searchText(t) {
   const parts = [t.title || '', ...(t.history || []).map((e) => e.custom || '')];
   const dir = path.join(path.resolve(expandHome(t.root || cfg.workspaceRoot || '~')), '.workbench', t.taskId || t.id);
-  try { for (const f of fs.readdirSync(dir)) if (f.endsWith('.md')) parts.push(fs.readFileSync(path.join(dir, f), 'utf8')); } catch {}
+  try { for (const f of await fs.promises.readdir(dir)) if (f.endsWith('.md')) parts.push(await fs.promises.readFile(path.join(dir, f), 'utf8')); } catch {}
   for (const a of cfg.agents) {
-    try { parts.push(stripAnsi(fs.readFileSync(transcriptPath(t.id, a.id), 'utf8'))); } catch {}
+    try { parts.push(stripAnsi(await terms.transcript(`${t.id}|${a.id}`, transcriptPath(t.id, a.id)))); } catch {}
   }
   return parts.join('\n');
 }
 
-app.get('/api/threads', wrap((req, res) => {
+app.get('/api/threads', wrap(async (req, res) => {
   const repo = req.query.repo ? String(req.query.repo) : null; // null = every repo
   const q = String(req.query.q || '').trim().toLowerCase();
-  terms.flushAll();
   let list = Object.values(threads).filter((t) => !repo || t.repo === repo);
   list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   const out = [];
   for (const t of list) {
     if (!q) { out.push(threadSummary(t)); continue; }
-    const text = searchText(t);
+    if (out.length >= 200 || res.destroyed) break;
+    const text = await searchText(t);
     const i = text.toLowerCase().indexOf(q);
     if (i < 0) continue;
     const snippet = text.slice(Math.max(0, i - 60), i + q.length + 80).replace(/\s+/g, ' ').trim();
@@ -458,6 +488,7 @@ app.delete('/api/threads/:id', wrap((req, res) => {
   if (/[\\/]\.workbench[\\/][\w-]+$/.test(reviewDir)) fs.rmSync(reviewDir, { recursive: true, force: true });
   fs.rmSync(attachDir(t.id), { recursive: true, force: true });
   activity.removeThread(t.id);
+  for (const id of stopped) if (parseTermId(id).key === t.id) stopped.delete(id);
   delete threads[t.id];
   saveThreads(threads);
   broadcast({ type: 'thread-deleted', id: t.id, repo: t.repo });
@@ -465,11 +496,21 @@ app.delete('/api/threads/:id', wrap((req, res) => {
 }));
 
 // ---- Terminals
+app.post('/api/terminal/stop', wrap((req, res) => {
+  const id = String(req.body.id);
+  if (!terms.terms.has(id)) throw new Error('Terminal is already stopped');
+  terms.kill(id);
+  stopped.add(id);
+  for (const c of clients) if (c.watching?.has(id)) c.send(JSON.stringify({ type: 'stopped', id }));
+  res.json({ ok: true });
+}));
+
 app.post('/api/terminal/restart', wrap((req, res) => {
   const { key, agentId } = parseTermId(req.body.id);
   const ws = ctxFor(key);
   const agent = agentById(agentId);
   if (!agent || agent.enabled === false) throw new Error('Agent is disabled or missing');
+  stopped.delete(req.body.id);
   const bare = req.body?.shellOnly;
   const t = terms.start(termId(ws, agentId), { ...launchSpec(agent, ws, bare), cols: req.body?.cols, rows: req.body?.rows });
   for (const c of req.body.watchers === false ? [] : clients) if (c.watching?.has(t.id)) terms.attach(t.id, c);
@@ -506,7 +547,24 @@ app.post('/api/paste', wrap((req, res) => {
 }));
 
 // ---- Review loop
-app.get('/api/loop/reviews', wrap((req, res) => res.json(reviewStatus(cfg, loopFor(wsOf(req))))));
+function reviewReplies(ws) {
+  const request = currentReview(ws.thread);
+  const out = {};
+  if (ws.thread.phase === 'reviewing' && request?.reviewId) {
+    for (const id of ws.thread.reviewers) {
+      const current = activity.live.get(termId(ws, id));
+      if (current?.key === request.reviewId && current.complete) out[id] = current.complete;
+    }
+  }
+  return out;
+}
+
+app.get('/api/loop/reviews', wrap((req, res) => {
+  const ws = wsOf(req);
+  const st = currentReview(ws.thread)?.terminalOnly ? {} : reviewStatus(cfg, ws.thread);
+  for (const [id, text] of Object.entries(reviewReplies(ws))) st[id] = { ready: true, text };
+  res.json(st);
+}));
 
 app.post('/api/loop/review', wrap(async (req, res) => {
   const ws = wsOf(req);
@@ -514,27 +572,27 @@ app.post('/api/loop/review', wrap(async (req, res) => {
   const reviewers = (req.body.reviewers || loop.reviewers).filter((r) => r !== loop.dev);
   if (!reviewers.length) throw new Error('Pick at least one reviewer');
   const custom = req.body.custom || '';
-  const prompts = {};
-  let fileCount = 0;
-  for (const id of reviewers) {
-    // Paths are written relative to each reviewer's own working directory.
-    const r = await buildReviewPrompts(cfg, ws.repos, loop, { reviewers: [id], custom, agentCwd: agentCwd(agentById(id), ws) });
-    prompts[id] = req.body.overrides?.[id] || r.prompts[id];
-    fileCount = r.fileCount;
-  }
-  if (req.body.preview) return res.json({ prompts, fileCount });
+  const reviewId = /^[a-f0-9]{8}$/.test(req.body.reviewId) ? req.body.reviewId : randomUUID().slice(0, 8);
+  const { prompts, fileCount } = await buildReviewPrompts(cfg, ws.repos, loop, {
+    reviewers, custom, reviewId, agentCwd: (id) => agentCwd(agentById(id), ws),
+  });
+  for (const id of reviewers) prompts[id] = req.body.overrides?.[id] || prompts[id];
+  if (req.body.preview) return res.json({ prompts, fileCount, reviewId });
   for (const id of reviewers) requireAgent(ws, id);
+  const terminalOnly = !cfg.prompts.review.includes('{{review_file}}');
+  const old = terminalOnly ? {} : reviewStatus(cfg, loop);
   for (const id of reviewers) {
     // Remove a stale review file from an earlier attempt at the same round.
-    const st = reviewStatus(cfg, loop)[id];
+    const st = old[id];
     if (st?.ready) fs.rmSync(st.path, { force: true });
+    activity.beginReview(termId(ws, id), reviewId);
     terms.paste(termId(ws, id), prompts[id], cfg.autoSubmit);
     noteInput(termId(ws, id));
   }
   countMessage(ws.key);
   loop.reviewers = reviewers;
   loop.phase = 'reviewing';
-  loop.history.push({ round: loop.round, kind: 'review', to: reviewers, custom, at: Date.now(), files: fileCount });
+  loop.history.push({ round: loop.round, kind: 'review', reviewId, terminalOnly, to: reviewers, custom, at: Date.now(), files: fileCount });
   persistLoop(ws);
   res.json({ ok: true, prompts, fileCount });
 }));
@@ -543,10 +601,12 @@ app.post('/api/loop/feedback', wrap(async (req, res) => {
   const ws = wsOf(req);
   const loop = loopFor(ws);
   const reviewers = req.body.reviewers || loop.reviewers;
-  const { prompt, used } = buildFeedbackPrompt(cfg, loop, { reviewers, custom: req.body.custom || '', overrides: req.body.overrides || {} });
+  const overrides = { ...reviewReplies(ws), ...req.body.overrides };
+  const { prompt, used } = buildFeedbackPrompt(cfg, loop, { reviewers, custom: req.body.custom || '', overrides });
   if (req.body.preview) return res.json({ prompt, used });
-  if (!used.length && !req.body.text) throw new Error('No reviews found yet. Wait for the reviewers to finish, or grab their output from the terminal.');
-  const text = req.body.text || prompt;
+  if (!used.length && !req.body.text) throw new Error('No review text yet. Select the reply in the reviewer pane and try again.');
+  const text = req.body.text ?? prompt;
+  if (!text.trim()) throw new Error('Review text is empty.');
   requireAgent(ws, loop.dev);
   terms.paste(termId(ws, loop.dev), text, cfg.autoSubmit);
   noteInput(termId(ws, loop.dev));
@@ -560,8 +620,11 @@ app.post('/api/loop/feedback', wrap(async (req, res) => {
 
 // ---- Recurring commands and independent agent runs
 const scheduler = new Scheduler({
-  file: path.join(CONFIG_DIR, 'schedules.json'), jobs, repos, agents: () => activeAgents(cfg),
-  notify: () => broadcast({ type: 'schedules-changed' }),
+  file: path.join(CONFIG_DIR, 'schedules.json'), jobs, repos: () => resolveRepos(cfg), agents: () => activeAgents(cfg),
+  notify: () => {
+    activity.scheduleChanged(scheduler.data);
+    broadcast({ type: 'schedules-changed' });
+  },
   failed: (run) => activity.add({ kind: run.status, run: run.id, title: run.name, repo: run.repo }),
 });
 app.get('/api/inbox', (req, res) => res.json(activity.snapshot()));
@@ -628,7 +691,13 @@ app.get('/api/doctor', wrap(async (req, res) => {
 
 app.get('/api/running', (req, res) => res.json(runningByThread()));
 
-app.get('/api/usage', (req, res) => res.json(usageFor(activeAgents(cfg))));
+let usage;
+app.get('/api/usage', (req, res) => {
+  if (usage?.config !== cfg || Date.now() - usage.at >= 15000) {
+    usage = { config: cfg, at: Date.now(), value: usageFor(activeAgents(cfg)) };
+  }
+  res.json(usage.value);
+});
 
 app.get('/api/jobs', (req, res) => res.json(jobs.list()));
 
@@ -649,6 +718,31 @@ wss.on('connection', (ws) => {
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
     switch (msg.type) {
+      case 'review-ready': {
+        const { key, agentId } = parseTermId(msg.id);
+        const t = threads[key];
+        if (ws.watching?.has(msg.id) && msg.reviewId && t?.phase === 'reviewing' &&
+            t.reviewers.includes(agentId) && currentReview(t)?.reviewId === msg.reviewId) {
+          const s = activity.live.get(msg.id);
+          if (s && !['error', 'finished'].includes(s.state)) {
+            if (typeof msg.text === 'string' && msg.text.length <= 400000) {
+              s.complete = msg.text;
+              s.key = msg.reviewId;
+            }
+            s.reviewAt = currentReview(t).at;
+            activity.set(msg.id, 'reviewed');
+          }
+        }
+        break;
+      }
+      case 'visible-panes':
+        ws.visible = new Set(Array.isArray(msg.ids) ? msg.ids : []);
+        break;
+      case 'watch-changes': {
+        const scope = msg.repo === '*' ? repos() : msg.repo ? repos().filter((r) => r.path === msg.repo) : [];
+        changes.subscribe(ws, scope, !!msg.force);
+        break;
+      }
       case 'attach': {
         const { key, agentId } = parseTermId(msg.id);
         let ctx;
@@ -657,6 +751,12 @@ wss.on('connection', (ws) => {
         const agent = agentById(agentId);
         if (!agent || agent.enabled === false) return;
         (ws.watching ||= new Set()).add(msg.id);
+        const defer = stopped.has(msg.id) || (cfg.startOnDemand && agentId !== ctx.thread.dev);
+        if (!msg.start && defer && !terms.terms.has(msg.id)) {
+          ws.send(JSON.stringify({ type: 'stopped', id: msg.id }));
+          return;
+        }
+        stopped.delete(msg.id);
         try {
           ensureAgent(ctx, agentId, { cols: msg.cols, rows: msg.rows });
         } catch (e) {
@@ -664,7 +764,9 @@ wss.on('connection', (ws) => {
           ws.send(JSON.stringify({ type: 'exit', id: msg.id, error: e.message }));
           return;
         }
-        terms.attach(msg.id, ws);
+        if (msg.start) {
+          for (const c of clients) if (c.watching?.has(msg.id)) terms.attach(msg.id, c);
+        } else terms.attach(msg.id, ws);
         terms.resize(msg.id, msg.cols, msg.rows);
         break;
       }
@@ -677,7 +779,7 @@ wss.on('connection', (ws) => {
       case 'resize': terms.resize(msg.id, msg.cols, msg.rows); break;
     }
   });
-  ws.on('close', () => { clients.delete(ws); terms.detach(ws); });
+  ws.on('close', () => { clients.delete(ws); terms.detach(ws); changes.subscribe(ws, []); });
 });
 
 function openBrowser(url) {
@@ -715,7 +817,10 @@ server.on('error', async (err) => {
 });
 
 server.listen(PORT, HOST, () => {
+  activity.resolve((e) => e.thread && (!threads[e.thread] || e.kind !== 'reviewed'));
+  for (const thread of Object.values(threads)) activity.reconcile(thread);
   scheduler.start();
+  activity.scheduleChanged(scheduler.data);
   setInterval(() => activity.tick(), 1000).unref();
   setInterval(() => {
     try { scheduler.tick(); } catch (e) { console.error('Scheduler:', e.message); }
@@ -729,6 +834,6 @@ server.listen(PORT, HOST, () => {
   if (process.argv.includes('--open')) openBrowser(`http://127.0.0.1:${PORT}`);
 });
 
-const shutdown = () => { terms.flushAll(); terms.killAll(); process.exit(0); };
+const shutdown = () => { terms.killAll(); process.exit(0); };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);

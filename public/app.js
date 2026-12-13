@@ -1,3 +1,4 @@
+import { currentReview, markedReview, finalReply } from './review-text.js';
 import DOMPurify from '/vendor/dompurify/purify.es.mjs';
 import { workspace } from './layout.js';
 import { palette } from './palette.js';
@@ -77,13 +78,12 @@ const S = {
   repo: localStorage.getItem('aw.repo') || '*', // current repo: its path, or "*" for all repos
   thread: null, // current thread id
   threads: [], // open (not archived) threads of the current repo
-  running: {}, // thread id -> last terminal output time
   usage: {},
   panes: {}, // id -> { term, fit, el, marker }
   sock: null,
 };
 const schedules = schedulePanel({ h, api, modal, toast, state: S });
-const layout = workspace({ $, h, S, setActive, restartPane, toast });
+const layout = workspace({ $, h, S, setActive, restartPane, stopPane, toast, sendFrom: (id) => guarded(() => sendFeedback({ only: id, forcePreview: true })) });
 const inbox = attention({ $, h, S, api, modal, toast, selectThread, setActive, agentName, schedules, basename });
 const termId = (agentId) => `${S.thread}|${agentId}`;
 const paneFor = (tid) => {
@@ -99,21 +99,47 @@ function connect() {
   ws.onopen = () => {
     inbox.load().catch((e) => toast(e.message, 'err'));
     schedules.refresh();
+    if (S.config) watchChanges();
     $('#connection').textContent = 'Connected';
     $('#connection').classList.add('online');
     for (const id of Object.keys(S.panes)) attachPane(id);
+    reportVisible();
   };
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
     const pane = msg.id ? paneFor(msg.id) : null;
     switch (msg.type) {
+      case 'changes': {
+        const repo = S.repos.find((r) => r.path === msg.path);
+        if (!repo || (!S.otherRepos && S.repo !== '*' && S.repo !== msg.path)) break;
+        const item = { ...repo, ...msg.status };
+        const i = S.changes.findIndex((r) => r.path === msg.path);
+        if (i < 0) S.changes.push(item);
+        else S.changes[i] = item;
+        queueChanges();
+        break;
+      }
       case 'activity':
       case 'inbox':
         inbox.receive(msg);
+        if (pane && msg.state === 'reviewed' && S.loop?.phase === 'reviewing') pollReviews();
+        break;
+      case 'stopped':
+        if (pane) {
+          pane.stopped = true;
+          pane.el.classList.add('missing');
+          pane.notice.replaceChildren(h('button', { onclick: () => attachPane(pane.agent.id, true) }, 'Start ' + pane.agent.name));
+          pane.notice.classList.remove('hidden');
+          inbox.status();
+          updateReviewAction();
+        }
         break;
       case 'replay':
         if (pane) {
+          pane.stopped = false;
           pane.exited = false;
+          inbox.status();
+          updateReviewAction();
           pane.el.classList.remove('missing');
           pane.notice.classList.add('hidden');
           pane.shellOnly = msg.shellOnly;
@@ -121,21 +147,29 @@ function connect() {
           $('.cwd', pane.el).textContent = tilde(msg.cwd);
           $('.cwd', pane.el).title = msg.cwd;
           renderRoles();
+          pane.reply = null;
           pane.term.reset();
           pane.marker = null;
           if (msg.markOffset != null) {
             pane.term.write(msg.data.slice(0, msg.markOffset), () => { pane.marker = pane.term.registerMarker(0); });
             pane.term.write(msg.data.slice(msg.markOffset));
           } else pane.term.write(msg.data);
+          if (S.loop?.phase === 'reviewing') pane.term.write('', checkReplies);
           if (msg.exited) showExit(pane, msg);
         }
         break;
       case 'mark':
         // Queued behind earlier output, so the marker lands exactly where the prompt was pasted.
-        if (pane) pane.term.write('', () => { pane.marker?.dispose(); pane.marker = pane.term.registerMarker(0); });
+        if (pane) {
+          pane.reply = null;
+          pane.term.write('', () => { pane.marker?.dispose(); pane.marker = pane.term.registerMarker(0); });
+        }
         break;
       case 'output':
-        if (pane) pane.term.write(msg.data);
+        if (pane) {
+          pane.term.write(msg.data);
+          if (S.loop?.phase === 'reviewing' && S.loop.reviewers.includes(pane.agent.id)) checkReplies();
+        }
         break;
       case 'exit':
         if (pane) showExit(pane, msg);
@@ -186,9 +220,9 @@ function showExit(pane, msg) {
   pane.exited = true;
   pane.el.classList.toggle('missing', missing);
   pane.notice.replaceChildren(
-    missing && icon('terminal', 26),
+    ...(missing ? [icon('terminal', 26)] : []),
     h('strong', {}, missing ? `${name} unavailable` : msg.error || `Process exited (${msg.exitCode})`),
-    missing && h('p', {}, `Install ${name} or check the command in Settings. Then restart this pane.`),
+    ...(missing ? [h('p', {}, `Install ${name} or check the command in Settings. Then restart this pane.`)] : []),
     h('div', { class: 'notice-actions' },
       h('button', { onclick: settingsDialog }, 'Settings'),
       h('button', { onclick: () => restartPane(pane.agent.id) }, icon('retry', 14), 'Restart')));
@@ -200,7 +234,6 @@ function buildPanes() {
   for (const p of Object.values(S.panes)) { p.observer.disconnect(); p.term.dispose(); }
   S.panes = {};
   wrap.replaceChildren();
-  $('#focus-switch').replaceChildren();
   if (!S.agents.some((a) => a.id === S.activeId)) S.activeId = S.agents[0]?.id;
   $('#loopbar').classList.toggle('hidden', !S.agents.length);
   if (!S.agents.length) {
@@ -232,8 +265,6 @@ function buildPanes() {
         h('span', { class: 'cwd', title: agent.cwd }, tilde(agent.cwd)),
         h('div', { class: 'spacer' }), h('span', { class: 'usage' })));
     wrap.append(el);
-    $('#focus-switch').append(h('button', { class: 'ghost small', title: `${agent.name} (Alt+${i + 1})`,
-      style: { '--pane-color': agent.color }, onclick: () => setActive(agent.id) }, h('span', { class: 'pdot' }), agent.name));
 
     const term = new Terminal({
       fontFamily: "'JetBrains Mono', 'SF Mono', Menlo, 'Cascadia Mono', Consolas, monospace",
@@ -283,6 +314,7 @@ function buildPanes() {
     S.panes[agent.id] = pane;
 
     pane.observer = new ResizeObserver(debounce(() => {
+      reportVisible();
       if (!body.clientWidth || !body.clientHeight || S.panes[agent.id] !== pane) return;
       try { fit.fit(); } catch {}
     }, 60));
@@ -318,11 +350,24 @@ function buildPanes() {
   renderRoles();
 }
 
-function attachPane(id) {
+const reportVisible = debounce(() => {
+  const ids = document.hidden ? [] : Object.values(S.panes)
+    .filter((p) => p.el.clientWidth && !p.el.classList.contains('folded')).map((p) => termId(p.agent.id));
+  send({ type: 'visible-panes', ids });
+}, 80);
+
+function attachPane(id, start = false) {
   const p = S.panes[id];
   if (!p) return;
   if (p.el.clientWidth) { try { p.fit.fit(); } catch {} }
-  send({ type: 'attach', id: termId(id), cols: p.term.cols, rows: p.term.rows });
+  send({ type: 'attach', start, id: termId(id), cols: p.term.cols, rows: p.term.rows });
+}
+
+function stopPane(id) {
+  const tid = termId(id);
+  modal({ title: `Stop ${agentName(id)}?`, body: 'This ends its current process. The thread and transcript stay available.',
+    actions: [{ label: 'Cancel' }, { label: 'Stop agent', class: 'primary danger-btn',
+      onClick: () => api('POST', '/api/terminal/stop', { id: tid }) }] });
 }
 
 async function restartPane(id, shellOnly = false) {
@@ -342,7 +387,6 @@ function setActive(id, focus = true) {
   const agent = S.panes[id].agent;
   $('#path-target').textContent = 'Insert into ' + agent.name;
   $('#path-target').style.setProperty('--target-color', agent.color);
-  [...$('#focus-switch').children].forEach((el, i) => el.setAttribute('aria-pressed', S.agents[i].id === id));
   if (focus) {
     S.panes[id].el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     S.panes[id].term.focus();
@@ -352,7 +396,7 @@ function setActive(id, focus = true) {
 function toggleFocusLayout(force) { layout.focus(force); }
 
 function canInsert(id) {
-  if (S.sock?.readyState !== 1 || !S.panes[id] || S.panes[id].exited) {
+  if (S.sock?.readyState !== 1 || !S.panes[id] || S.panes[id].stopped || S.panes[id].exited) {
     toast('Connect or restart the pane before inserting a file.', 'err');
     return false;
   }
@@ -406,7 +450,7 @@ function renderRoles() {
   }
 }
 
-/** Plain text an agent printed since we last sent it a prompt. Fallback when it did not write its review file. */
+/** Read rendered rows, including scrollback and soft-wrapped paragraphs. */
 function grabTerminalText(id) {
   const p = S.panes[id];
   if (!p) return '';
@@ -416,7 +460,8 @@ function grabTerminalText(id) {
   for (let i = start; i < buf.length; i++) {
     const line = buf.getLine(i);
     if (!line) continue;
-    const text = line.translateToString(true);
+    const wrapped = buf.getLine(i + 1)?.isWrapped;
+    const text = line.translateToString(!wrapped);
     // Soft-wrapped rows belong to the previous line.
     if (line.isWrapped && lines.length) lines[lines.length - 1] += text;
     else lines.push(text);
@@ -517,10 +562,16 @@ function recolorTree() {
 }
 
 // ---------------------------------------------------------------- changes
-async function refreshChanges() {
-  try {
-    S.changes = await api('GET', '/api/changes');
-  } catch { return; }
+function watchChanges(force = false) {
+  send({ type: 'watch-changes', repo: document.hidden ? null : S.otherRepos ? '*' : S.repo, force });
+}
+
+let paintTimer;
+function queueChanges() {
+  paintTimer ??= setTimeout(() => { paintTimer = null; paintChanges(); }, 90);
+}
+
+function paintChanges() {
   S.changeIndex = new Map();
   let total = 0;
   for (const r of S.changes) {
@@ -537,7 +588,7 @@ async function refreshChanges() {
     ...[repo && (repo.ahead || repo.behind) ? `↑${repo.ahead} ↓${repo.behind}` : null,
       total && h('span', { class: 'st-A' }, '+' + sum('add')), total && h('span', { class: 'st-D' }, '−' + sum('del'))].filter(Boolean));
   if (S.repo !== '*') $('#repo-branch').textContent = S.changes.find((c) => c.path === S.repo)?.branch ? `⎇ ${S.changes.find((c) => c.path === S.repo).branch}` : '';
-  renderChanges();
+  if (!$('#tab-changes').classList.contains('hidden')) renderChanges();
   recolorTree();
   for (const root of document.querySelectorAll('#tree > .tnode > .node.root')) {
     const r = S.changes.find((c) => c.path === root.parentElement.dataset.path);
@@ -561,18 +612,31 @@ function renderChanges() {
         h('button', { class: 'ghost small', title: 'Repo settings (push / deploy commands)', onclick: () => repoSettings(r) }, icon('settings', 14)),
       ));
     if (n) {
-      for (const f of r.files) {
-        const abs = joinPath(r.path, f.path);
-        card.append(h('div', {
-          class: 'file-row', title: `${f.path}\nClick: view diff · Alt-click: insert path · drag onto an agent`, draggable: true,
-          ondragstart: (e) => { e.dataTransfer.setData('text/x-aw-path', abs); e.dataTransfer.setData('text/plain', abs); },
-          onclick: (e) => (e.altKey ? insertPath(S.activeId, abs) : viewDiff(r, f)),
-        },
-        h('span', { class: `st st-${f.status}` }, f.status === '?' ? 'U' : f.status),
-        h('span', { class: 'fp' }, h('bdi', {}, f.path)),
-        h('span', { class: 'nums' }, f.binary ? 'bin' : f.add || f.del ? [h('span', { class: 'a' }, `+${f.add}`), ' ', h('span', { class: 'd' }, `-${f.del}`)] : ''),
-        ));
-      }
+      const rows = h('div');
+      card.append(rows);
+      let shown = 0;
+      const more = h('button', { class: 'ghost small', onclick: () => appendPage() });
+      const appendPage = () => {
+        more.remove();
+        for (const f of r.files.slice(shown, shown + 150)) {
+          shown++;
+          const abs = joinPath(r.path, f.path);
+          rows.append(h('div', {
+            class: 'file-row', title: `${f.path}\nClick: view diff · Alt-click: insert path · drag onto an agent`, draggable: true,
+            ondragstart: (e) => { e.dataTransfer.setData('text/x-aw-path', abs); e.dataTransfer.setData('text/plain', abs); },
+            onclick: (e) => (e.altKey ? insertPath(S.activeId, abs) : viewDiff(r, f)),
+          },
+          h('span', { class: `st st-${f.status}` }, f.status === '?' ? 'U' : f.status),
+          h('span', { class: 'fp' }, h('bdi', {}, f.path)),
+          h('span', { class: 'nums' }, f.binary ? 'bin' : f.add || f.del ? [h('span', { class: 'a' }, `+${f.add}`), ' ', h('span', { class: 'd' }, `-${f.del}`)] : ''),
+          ));
+        }
+        if (shown < n) {
+          more.textContent = `Show more (${n - shown} remaining)`;
+          rows.append(more);
+        }
+      };
+      appendPage();
     } else if (!r.error) {
       card.append(h('div', { class: 'empty' }, r.ahead ? 'Working tree clean, commits waiting to be pushed.' : 'No changes'));
     }
@@ -587,7 +651,13 @@ function renderChanges() {
     }
     box.append(card);
   }
-  if (!S.changes.length) box.append(h('div', { class: 'empty' }, 'No repos configured.'));
+  if (!S.changes.length) box.append(h('div', { class: 'empty' }, S.repos.length ? 'Checking changes…' : 'No repos configured.'));
+  if (S.repo !== '*' && S.repos.length > 1) box.append(h('button', { class: 'ghost small', onclick: () => {
+    S.otherRepos = !S.otherRepos;
+    if (!S.otherRepos) S.changes = S.changes.filter((r) => r.path === S.repo);
+    paintChanges();
+    watchChanges();
+  } }, S.otherRepos ? 'Hide other repositories' : 'Show other repositories', icon('right', 13)));
 }
 
 // ---------------------------------------------------------------- viewer
@@ -740,7 +810,7 @@ function renderLoop() {
   $('#round-badge').replaceChildren(icon('retry', 14), `Round ${L.round}`);
   $('#btn-roles').replaceChildren(h('span', {}, reviewing ? 'Roles' : [agentName(L.dev), L.reviewers.map(agentName).join(' + ') || 'Choose reviewers'].join(' → ')), icon('down', 14));
   $('#btn-review').classList.toggle('hidden', reviewing || complete);
-  $('#btn-review').textContent = L.phase === 'fixing' ? 'Request another review' : 'Request review';
+  updateReviewAction();
   $('#btn-feedback').classList.toggle('hidden', !reviewing);
   $('#btn-feedback').textContent = 'Send reviews to ' + agentName(L.dev);
   $('#next-thread').classList.toggle('hidden', !complete);
@@ -774,30 +844,48 @@ async function updateLoop(patch) {
   } catch (e) { toast(e.message, 'err'); return false; }
 }
 
-let reviewPoll;
-async function pollReviews() {
-  clearTimeout(reviewPoll);
-  const box = $('#review-status');
-  const L = S.loop;
-  if (L.phase !== 'reviewing') { box.innerHTML = ''; return; }
-  let st = {};
-  try { st = await api('GET', '/api/loop/reviews'); } catch {}
-  if (L !== S.loop || L.phase !== 'reviewing') return;
-  box.innerHTML = '';
-  for (const id of L.reviewers) {
-    const s = st[id] || {};
-    if (s.ready) {
-      box.append(h('button', { class: 'chip status ready', title: 'Review file written. Click to read it.', onclick: () => viewReview(id, s.path) }, `✓ ${agentName(id)}`));
-    } else {
-      box.append(h('span', { class: 'chip status waiting', title: 'Waiting for the reviewer to write its review file' }, `… ${agentName(id)}`,
-        h('button', { class: 'ghost', title: 'Use what it printed in the terminal instead', onclick: () => sendFeedback({ forcePreview: true }) }, 'grab')));
-    }
+function terminalReview(id, key) {
+  const pane = S.panes[id];
+  if (!pane || !key || pane.shellOnly || pane.stopped) return '';
+  if (pane.reply?.key === key) return pane.reply.text;
+  const text = markedReview(grabTerminalText(id), key);
+  if (text) {
+    pane.reply = { key, text };
+    send({ type: 'review-ready', id: termId(id), reviewId: key, text });
   }
-  reviewPoll = setTimeout(pollReviews, 2500);
+  return text;
 }
 
-function viewReview(id, p) {
-  return viewFile(p, `Review from ${agentName(id)} · round ${S.loop.round}`);
+const checkReplies = debounce(() => {
+  if (S.loop?.phase === 'reviewing' && !document.hidden) pollReviews();
+}, 650);
+
+let reviewPoll, reviewSequence = 0;
+async function pollReviews() {
+  clearTimeout(reviewPoll);
+  const seq = ++reviewSequence;
+  const box = $('#review-status');
+  const L = S.loop;
+  if (!L || L.phase !== 'reviewing') { box.replaceChildren(); return; }
+  if (document.hidden) return;
+  const key = currentReview(L)?.reviewId;
+  const replies = L.reviewers.map((id) => terminalReview(id, key));
+  // Older prompts can still explicitly request a Markdown file.
+  const legacy = !currentReview(L)?.terminalOnly;
+  const serverReply = L.reviewers.some((id, i) => !replies[i] && inbox.reviewed(termId(id)));
+  const st = legacy || serverReply ? await api('GET', '/api/loop/reviews').catch(() => ({})) : {};
+  if (seq !== reviewSequence || L !== S.loop) return;
+  box.replaceChildren(...L.reviewers.map((id, i) => {
+    const title = `Review from ${agentName(id)} · round ${L.round}`;
+    const text = replies[i] || st[id]?.text;
+    if (text || st[id]?.ready) {
+      return h('button', { class: 'chip status ready', title,
+        onclick: () => text ? openViewer(title, h('div', { class: 'review-text' }, text)) : viewFile(st[id].path, title) }, `✓ ${agentName(id)}`);
+    }
+    return h('button', { class: 'chip status waiting', title: 'Preview terminal reply',
+      onclick: () => guarded(() => sendFeedback({ only: id, forcePreview: true })) }, agentName(id));
+  }));
+  if (legacy && L.reviewers.some((id, i) => !replies[i] && !st[id]?.ready)) reviewPoll = setTimeout(pollReviews, 5000);
 }
 
 let sending = false;
@@ -807,22 +895,31 @@ async function guarded(fn) {
   try { await fn(); } finally { sending = false; }
 }
 
+function updateReviewAction() {
+  const L = S.loop;
+  if (!L) return;
+  $('#btn-review').textContent = L.reviewers.some((id) => S.panes[id]?.stopped)
+    ? 'Start reviewers' : L.phase === 'fixing' ? 'Request another review' : 'Request review';
+}
+
 async function requestReview() {
   const L = S.loop;
   if (!L) return;
   const reviewers = L.reviewers.filter((r) => r !== L.dev);
+  const stopped = reviewers.filter((id) => S.panes[id]?.stopped);
+  if (stopped.length) { stopped.forEach((id) => attachPane(id, true)); return; }
   if (!reviewers.length) return toast('Pick at least one reviewer first.', 'err');
   const custom = $('#custom-line').value.trim();
   try {
     if ($('#preview-toggle').checked) {
-      const { prompts, fileCount } = await api('POST', '/api/loop/review', { reviewers, custom, preview: true });
+      const { prompts, fileCount, reviewId } = await api('POST', '/api/loop/review', { reviewers, custom, preview: true });
       if (S.thread !== L.id) return;
       const areas = {};
       const body = reviewers.map((id) => field(`To ${agentName(id)}`, (areas[id] = h('textarea', { rows: 12, value: prompts[id] }))));
       body.unshift(h('div', { class: 'empty', style: { padding: 0 } }, `${fileCount} changed file(s) in scope.`));
       modal({
         title: `Request review · round ${L.round}`, body,
-        actions: [{ label: 'Cancel' }, { label: keyLabel('Send ⌘↵'), class: 'primary', onClick: () => doReview(reviewers, custom, Object.fromEntries(reviewers.map((id) => [id, areas[id].value]))) }],
+        actions: [{ label: 'Cancel' }, { label: keyLabel('Send ⌘↵'), class: 'primary', onClick: () => doReview(reviewers, custom, Object.fromEntries(reviewers.map((id) => [id, areas[id].value])), reviewId) }],
       });
     } else {
       await doReview(reviewers, custom);
@@ -830,46 +927,85 @@ async function requestReview() {
   } catch (e) { toast(e.message, 'err'); }
 }
 
-async function doReview(reviewers, custom, overrides) {
-  const r = await api('POST', '/api/loop/review', { reviewers, custom, overrides });
+async function doReview(reviewers, custom, overrides, reviewId) {
+  const r = await api('POST', '/api/loop/review', { reviewers, custom, overrides, reviewId });
   $('#custom-line').value = '';
   toast(`Review requested from ${reviewers.map(agentName).join(' & ')} (${r.fileCount} files).`, 'ok');
 }
 
-async function sendFeedback({ forcePreview = false } = {}) {
+async function sendFeedback({ only, forcePreview = false } = {}) {
   const L = S.loop;
-  if (!L?.reviewers.length) return toast('Pick at least one reviewer first.', 'err');
+  const reviewers = only ? [only] : L?.reviewers || [];
+  if (!reviewers.length) return toast('Pick at least one reviewer first.', 'err');
   const custom = $('#custom-line').value.trim();
+  const key = L.phase === 'reviewing' && currentReview(L)?.reviewId;
   try {
-    const st = await api('GET', '/api/loop/reviews');
-    if (S.thread !== L.id) return;
     const overrides = {};
-    const missing = [];
-    for (const id of L.reviewers) {
-      if (!st[id]?.ready) { missing.push(id); overrides[id] = grabTerminalText(id); }
-    }
-    const needPreview = forcePreview || missing.length || $('#preview-toggle').checked;
-    if (!needPreview) {
-      await doFeedback({ custom });
-      return;
-    }
-    const { prompt } = await api('POST', '/api/loop/feedback', { custom, overrides, preview: true });
+    const uncertain = [];
+    const st = L.phase === 'reviewing' ? await api('GET', '/api/loop/reviews') : {};
     if (S.thread !== L.id) return;
-    const area = h('textarea', { rows: 22, value: prompt });
-    const body = [area];
-    if (missing.length) {
-      body.unshift(h('div', { class: 'toast', style: { animation: 'none', maxWidth: 'none' } },
-        `${missing.map(agentName).join(' & ')} did not write a review file, so their terminal output since the review request was pasted below. Trim it before sending.`));
+    for (const id of reviewers) {
+      const pane = S.panes[id];
+      const selection = pane?.term.getSelection().trim();
+      const exact = terminalReview(id, key);
+      if (selection) { overrides[id] = selection; forcePreview = true; }
+      else if (exact) overrides[id] = exact;
+      else if (st[id]?.text) { overrides[id] = st[id].text; forcePreview = true; }
+      else if (!st[id]?.ready) {
+        const output = pane?.shellOnly || pane?.stopped ? '' : grabTerminalText(id);
+        const reply = finalReply(output);
+        overrides[id] = reply;
+        uncertain.push({ id, output, reply });
+      }
     }
+    const args = { custom, reviewers, overrides };
+    if (!forcePreview && !uncertain.length && !$('#preview-toggle').checked) return await doFeedback(args);
+
+    const draft = async () => api('POST', '/api/loop/feedback', { ...args, preview: true });
+    const initial = await draft();
+    if (S.thread !== L.id) return;
+    const area = h('textarea', { rows: 22, value: initial.used.length ? initial.prompt : '', placeholder: 'Paste the reviewer’s reply here' });
+    const body = [];
+    const sources = [];
+    let updating = false;
+    for (const { id, output, reply } of uncertain) {
+      const select = h('select', { 'aria-label': agentName(id) + ' output' },
+        h('option', { value: 'reply' }, 'Final reply'), h('option', { value: 'all' }, 'Full terminal output'));
+      select.onchange = async () => {
+        const old = overrides[id];
+        overrides[id] = select.value === 'all' ? output : reply;
+        updating = area.readOnly = true;
+        for (const node of sources) node.disabled = true;
+        try {
+          const next = await draft();
+          area.value = next.used.length ? next.prompt : '';
+        } catch (e) {
+          overrides[id] = old;
+          select.value = old === reply ? 'reply' : 'all';
+          toast(e.message, 'err');
+        } finally {
+          updating = area.readOnly = false;
+          for (const node of sources) node.disabled = false;
+        }
+      };
+      sources.push(select);
+      body.push(h('div', { class: 'review-source' }, agentName(id), select, !reply && 'No reply detected'));
+    }
+    body.push(area);
     modal({
-      title: `Send round ${L.round} reviews to ${agentName(L.dev)}`, body,
-      actions: [{ label: 'Cancel' }, { label: keyLabel('Send ⌘↵'), class: 'primary', onClick: () => doFeedback({ custom, text: area.value }).catch((e) => { toast(e.message, 'err'); return false; }) }],
+      title: `Send reviews to ${agentName(L.dev)}`, body,
+      actions: [{ label: 'Cancel' }, { label: keyLabel('Send ⌘↵'), class: 'primary', onClick: async () => {
+        if (updating) return false;
+        if (!area.value.trim()) { area.focus(); return false; }
+        if (S.thread !== L.id || S.loop.round !== L.round || S.loop.dev !== L.dev) throw new Error('Review changed. Open the preview again.');
+        await doFeedback({ ...args, text: area.value });
+      } }],
     });
   } catch (e) { toast(e.message, 'err'); }
 }
 
-async function doFeedback({ custom, text }) {
-  await api('POST', '/api/loop/feedback', { custom, text });
+async function doFeedback(args) {
+  await api('POST', '/api/loop/feedback', args);
   $('#custom-line').value = '';
   toast(`Reviews sent to ${agentName(S.loop.dev)}.`, 'ok');
 }
@@ -911,11 +1047,21 @@ function onJobMessage(msg) {
     stEl.className = `jst ${j.status}`;
     stEl.textContent = { running: '●', ok: '✓', failed: '✕' }[j.status];
     if (!msg.replay && j.status !== 'running') toast(`${j.title}: ${j.status === 'ok' ? 'done' : `failed (exit ${j.exitCode})`}`, j.status === 'ok' ? 'ok' : 'err');
-    if (j.status !== 'running') refreshChanges();
+    if (!msg.replay && j.status !== 'running' && (S.repo === '*' || S.repo === j.cwd)) watchChanges(true);
+    if (j.status !== 'running') {
+      $('pre', el).textContent = j.output || '';
+      const history = Object.keys(jobEls).filter((id) => !$('.jst.running', jobEls[id]));
+      for (const id of history.slice(0, -20)) { jobEls[id].remove(); delete jobEls[id]; }
+    }
     updateJobsSummary();
   } else {
     const pre = jobEls[msg.id] && $('pre', jobEls[msg.id]);
-    if (pre) { pre.textContent += msg.data; pre.scrollTop = pre.scrollHeight; }
+    if (pre) {
+      const text = pre.firstChild || pre.appendChild(document.createTextNode(''));
+      text.appendData(msg.data);
+      if (text.length > 200000) text.deleteData(0, text.length - 200000);
+      if (!$('#jobs').classList.contains('collapsed')) pre.scrollTop = pre.scrollHeight;
+    }
   }
 }
 function updateJobsSummary() {
@@ -1067,6 +1213,7 @@ function settingsDialog() {
   const feedback = h('textarea', { rows: 8, value: c.prompts.feedback });
   const root = h('input', { value: c.workspaceRoot });
   const openAsTab = h('input', { type: 'checkbox', checked: c.openAs === 'tab' });
+  const onDemand = h('input', { type: 'checkbox', checked: !!c.startOnDemand });
   const autoSubmit = h('input', { type: 'checkbox', checked: c.autoSubmit });
   const inlineMax = h('input', { type: 'number', value: c.inlineDiffMaxLines, style: { width: '90px' } });
   const fontSize = h('input', { type: 'number', min: 8, max: 36, step: '0.5', value: localStorage.getItem('aw.fontSize') || (S.windows ? 14 : 12.5), style: { width: '70px' } });
@@ -1163,12 +1310,13 @@ function settingsDialog() {
         h('label', { class: 'check' }, notify, 'Desktop notifications'),
         h('label', { class: 'check' }, 'Terminal font size', fontSize),
         S.windows && h('label', { class: 'check' }, openAsTab, 'Open in a browser tab on next launch'),
+        h('label', { class: 'check' }, onDemand, 'Start only the developer in new threads'),
         h('label', { class: 'check' }, autoSubmit, 'Press Enter after pasting prompts'),
         h('label', { class: 'check' }, 'Inline diffs up to', inlineMax, 'lines')),
       h('details', {}, h('summary', {}, 'Review prompts'),
       h('div', { class: 'field' },
         h('span', {}, 'Review request prompt ', reset('review', review)),
-        h('span', { class: 'help' }, 'Variables: {{dev}} {{round}} {{changed_files}} {{diff}} {{diff_file}} {{review_file}} {{custom}}'),
+        h('span', { class: 'help' }, 'Variables: {{dev}} {{round}} {{changed_files}} {{diff}} {{diff_file}} {{review_id}} {{review_file}} {{custom}}'),
         review),
       h('div', { class: 'field' },
         h('span', {}, 'Send-back-to-dev prompt ', reset('feedback', feedback)),
@@ -1206,6 +1354,7 @@ function settingsDialog() {
     return {
       ...c,
       workspaceRoot: S.windows ? root.value.trim().replace(/^"(.*)"$/, '$1') : root.value,
+      startOnDemand: onDemand.checked,
       autoSubmit: autoSubmit.checked,
       ...(S.windows && { openAs: openAsTab.checked ? 'tab' : 'app' }),
       inlineDiffMaxLines: Number(inlineMax.value) || 300,
@@ -1223,7 +1372,7 @@ function settingsDialog() {
 // ---------------------------------------------------------------- boot
 async function reloadState({ rebuild = false } = {}) {
   const current = S.thread;
-  const st = await api('GET', '/api/state');
+  const st = await api('GET', '/api/state?jobs=0');
   if (S.thread !== current) return;
   const agentsChanged = JSON.stringify(st.agents.map((a) => [a.id, a.name, a.color, a.cwd])) !== JSON.stringify(S.agents.map((a) => [a.id, a.name, a.color, a.cwd]));
   const reposChanged = JSON.stringify(st.repos.map((r) => [r.path, r.name, r.color, r.logo])) !== JSON.stringify(S.repos.map((r) => [r.path, r.name, r.color, r.logo]));
@@ -1239,18 +1388,23 @@ async function reloadState({ rebuild = false } = {}) {
   S.agents = st.agents;
   S.presets = st.presets;
   S.repos = st.repos;
-  S.running = st.running || {};
   if (st.thread) S.loop = st.thread;
   if (S.repo !== '*' && !S.repos.some((r) => r.path === S.repo)) { await selectRepo('*'); return; }
   if (agentsChanged || rebuild) { buildPanes(); if (agentsChanged) refreshUsage(); }
   else for (const a of S.agents) { const p = S.panes[a.id]; if (p) $('.pname', p.el).textContent = a.name; }
   applyRepoTheme();
-  await refreshChanges();
-  if (reposChanged || rebuild || !$('#tree').children.length) renderTree();
+  const changedScope = S.changeScope !== S.repo || reposChanged;
+  if (changedScope) {
+    S.changeScope = S.repo;
+    S.otherRepos = false;
+    S.changes = [];
+    paintChanges();
+    watchChanges();
+  } else if (!rebuild) watchChanges();
+  if (changedScope || !$('#tree').children.length) renderTree();
   renderLoop();
   renderThreadTabs();
   renderUsage();
-  for (const j of st.jobs || []) if (!jobEls[j.id]) onJobMessage({ type: 'job', job: j, replay: true });
 }
 
 // ---------------------------------------------------------------- repos & threads
@@ -1339,15 +1493,14 @@ async function selectThread(id) {
 function renderThreadTabs() {
   const bar = $('#thread-tabs');
   bar.innerHTML = '';
-  const now = Date.now();
   for (const t of S.threads) {
     const dev = S.agents.find((a) => a.id === t.dev);
-    const live = S.running[t.id] && now - S.running[t.id] < 4000;
+    const live = inbox.busy(t.id);
     bar.append(h('div', { class: `ttab ${t.id === S.thread ? 'on' : ''}`, title: `${t.title || 'Untitled thread'}\nDev: ${dev?.name || t.dev} · round ${t.round} · ${t.phase}\nRight-click to rename or delete`, onclick: () => selectThread(t.id), oncontextmenu: (e) => threadMenu(t, e) },
       h('span', { class: 'cdot', style: { width: '7px', height: '7px', borderRadius: '50%', background: dev?.color || '#888' } }),
       h('span', { class: 'tt' }, t.title || 'Untitled thread'),
       t.round > 1 || t.phase !== 'implementing' ? h('span', { class: 'tr' }, `R${t.round}`) : null,
-      live ? h('span', { class: 'live', title: 'Agents are producing output' }) : null,
+      h('span', { class: live ? 'live' : 'live hidden', title: 'Agent working' }),
       h('button', { class: 'tx', title: 'Close thread (stops its agents; it stays in Threads history)', onclick: (e) => { e.stopPropagation(); closeThread(t.id); } }, icon('close', 14))));
   }
   $('.ttab.on', bar)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -1403,12 +1556,12 @@ function openRepoMenu() {
     shown.forEach((r, i) => {
       const ch = S.changes.find((c) => c.path === r.path);
       const n = r.path === '*' ? S.changes.reduce((a, c) => a + (c.files?.length || 0), 0) : ch?.files?.length || 0;
-      const live = Object.entries(S.running).some(([tid, at]) => Date.now() - at < 4000 && (S.allThreads?.[tid]?.repo === r.path));
+      const live = Object.values(S.allThreads || {}).some((t) => t.repo === r.path && inbox.busy(t.id));
       const el = h('div', { class: `repo-item ${r.path === S.repo ? 'current' : ''} ${i === sel ? 'kbd' : ''}`, style: { '--c': r.color }, onclick: () => selectRepo(r.path) },
         r.path === '*' ? logoEl(null) : logoEl(r),
         h('div', { class: 'ri-main' },
           h('span', { class: 'ri-name' }, r.name),
-          h('span', { class: 'ri-meta' }, r.path === '*' ? `${S.repos.length} repos` : [ch?.branch ? `⎇ ${ch.branch}` : '', n ? `${n} changed` : 'clean', ch?.ahead ? `↑${ch.ahead}` : ''].filter(Boolean).join(' · '))),
+          h('span', { class: 'ri-meta' }, r.path === '*' ? `${S.repos.length} repos` : [ch?.branch ? `⎇ ${ch.branch}` : '', n ? `${n} changed` : ch?.isRepo ? 'clean' : '', ch?.ahead ? `↑${ch.ahead}` : ''].filter(Boolean).join(' · '))),
         live ? h('span', { class: 'ri-live', title: 'Agents working' }) : null,
         r.path !== '*' ? h('button', { class: 'ghost small', title: 'Logo, color, push & deploy', onclick: (e) => { e.stopPropagation(); menu.classList.add('hidden'); repoSettings(r); } }, icon('settings', 14)) : null);
       list.append(el);
@@ -1520,6 +1673,7 @@ function commands() {
     ['Create scheduled task', 'clock', () => schedules.show({ create: true })],
     ['Schedules and history', 'clock', () => schedules.show()],
     ['Open inbox', 'inbox', inbox.show],
+    ['Agent activity', 'terminal', inbox.agents],
     ['Layout · side by side', 'columns', () => layout.layout('columns')],
     ['Layout · stacked', 'stack', () => layout.layout('rows')],
     ['Layout · toggle focus', 'expand', () => layout.focus()],
@@ -1539,7 +1693,13 @@ function wireUi() {
       for (const x of document.querySelectorAll('.tabs button[data-tab]')) x.classList.toggle('active', x === b);
       for (const t of ['threads', 'files', 'changes']) $(`#tab-${t}`).classList.toggle('hidden', b.dataset.tab !== t);
       localStorage.setItem('aw.tab', b.dataset.tab);
-      if (b.dataset.tab === 'changes') refreshChanges();
+      if (b.dataset.tab === 'changes') { renderChanges(); watchChanges(true); }
+      else if (S.otherRepos) {
+        S.otherRepos = false;
+        S.changes = S.changes.filter((r) => r.path === S.repo);
+        paintChanges();
+        watchChanges();
+      }
       if (b.dataset.tab === 'threads') { loadThreadList(); $('#thread-q').focus(); }
     });
   }
@@ -1655,6 +1815,7 @@ localizeKeys();
 {
   const st = await api('GET', '/api/state');
   S.repos = st.repos;
+  for (const j of st.jobs || []) onJobMessage({ type: 'job', job: j, replay: true });
   if (S.repo !== '*' && !S.repos.some((r) => r.path === S.repo)) S.repo = '*';
 }
 connect();
@@ -1662,8 +1823,9 @@ await selectRepo(S.repo);
 const savedTab = localStorage.getItem('aw.tab');
 if (savedTab && savedTab !== 'files') document.querySelector(`.tabs button[data-tab="${savedTab}"]`)?.click();
 refreshUsage();
-setInterval(refreshChanges, 4000);
-setInterval(refreshUsage, 30000);
-setInterval(async () => {
-  try { S.running = await api('GET', '/api/running'); renderThreadTabs(); } catch {}
-}, 5000);
+document.addEventListener('visibilitychange', () => {
+  reportVisible();
+  watchChanges();
+  if (!document.hidden) { refreshUsage(); pollReviews(); }
+});
+setInterval(() => { if (!document.hidden) refreshUsage(); }, 60000);

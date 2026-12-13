@@ -56,12 +56,13 @@ test('review and feedback prompts', async () => {
   loop.dev = 'claude';
   loop.reviewers = ['codex', 'agy'];
   const repos = [{ name: 'app', path: repo, exists: true }];
-  const { prompts, fileCount } = await buildReviewPrompts(cfg, repos, loop, { reviewers: ['codex'], custom: 'Focus on X.', agentCwd: root });
+  const { prompts, fileCount } = await buildReviewPrompts(cfg, repos, loop, { reviewers: ['codex'], custom: 'Focus on X.', agentCwd: root, reviewId: '0123abcd' });
   assert.equal(fileCount, 3);
   assert.match(prompts.codex, /app[\\/]a\.txt \(modified, \+1 -1\)/);
   assert.match(prompts.codex, /```diff/);
   assert.match(prompts.codex, /Focus on X\./);
-  assert.match(prompts.codex, /\.workbench[\\/].+[\\/]round-1-review-codex\.md/);
+  assert.match(prompts.codex, /End review 0123abcd/);
+  assert.doesNotMatch(prompts.codex, /round-1-review-codex\.md/);
 
   fs.writeFileSync(reviewFile(cfg, loop, 'codex'), '1. a.txt is wrong\n');
   const fb = buildFeedbackPrompt(cfg, loop, { reviewers: ['codex', 'agy'], custom: '', overrides: { agy: 'agy says fine' } });
@@ -207,8 +208,8 @@ test('inbox survives reload, recognizes split prompts and deduplicates reviews',
   const restored = make();
   restored.signal(id, 'start');
   restored.tick();
-  assert.equal(restored.events.length, 2);
-  assert.ok(restored.events[1].read);
+  assert.equal(restored.events.length, 1);
+  assert.equal(restored.events[0].kind, 'reviewed');
   restored.signal(id, 'stop');
   restored.removeThread('t');
   assert.equal(make().events.length, 0);
@@ -223,4 +224,89 @@ test('file previews format Markdown and select HTML by extension', async () => {
   assert.match(md.body, /x &lt; y/);
   assert.deepEqual(preview('demo.html', '<p>Hello</p>'), { markdown: false, body: '<p>Hello</p>' });
   assert.equal(preview('foo.js', 'hello'), null);
+});
+
+test('extract the whole final reply and exclude the prompt, tools, stale rounds and footer', async () => {
+  const { finalReply, markedReview } = await import('../public/review-text.js');
+  const body = '1. Keep the token.\n\n2. Fix the route.\n\nMore detail\non a separate line.';
+  const prompt = 'Start with "Review abcd1234" and finish with "End review abcd1234".';
+  const echo = 'Review 00000000\nOld\nEnd review 00000000\n' + prompt;
+  assert.equal(markedReview(echo, 'abcd1234'), '');
+  assert.equal(markedReview(`${echo}\n• Ran git status\n  └ clean\n• Review abcd1234\n${body}\nEnd review abcd1234\n› Ask Codex`, 'abcd1234'), body);
+  assert.equal(finalReply(`› Review the code\n• I’ll check\n• Ran git diff\n  └ output\n\n• ${body}\n\n› Ask Codex to do anything\n  gpt-6 · 40% left\n  ← for agents · ? for shortcuts    ⚠ 2 warnings · f2 to view`), body);
+  assert.equal(finalReply(`● Bash(npm test)\n  ⎿  4 tests passed\n\n● ${body}\n\n───────────\n❯\n─────────────\n  Opus 5.5`), body);
+});
+
+test('one live alert per actionable issue, cleared by input, recovery or feedback', async () => {
+  const { Activity } = await import('../server/activity.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-live-'));
+  const t = { id: 't', root, repo: root, round: 1, phase: 'implementing', reviewers: ['codex'], history: [] };
+  const a = new Activity(path.join(root, 'inbox.json'), () => {}, { t });
+  const id = 't|codex';
+  a.signal(id, 'start');
+  a.signal(id, 'output', 'Do you want to proceed?');
+  assert.equal(a.events[0].kind, 'waiting');
+  a.signal(id, 'input', '\r');
+  assert.equal(a.events.length, 0);
+  a.signal(id, 'exit', 1);
+  assert.equal(a.events[0].kind, 'error');
+  a.signal(id, 'stop');
+  a.signal(id, 'start');
+  assert.equal(a.events.length, 0);
+  t.phase = 'reviewing';
+  t.history.push({ kind: 'review', at: 1, reviewId: '1234abcd', round: 1, terminalOnly: true });
+  a.beginReview(id, '1234abcd');
+  a.signal(id, 'output', '• Review 1234abcd\r\nFirst\r\n\r\nSecond\r\nEnd review 123');
+  assert.equal(a.events.length, 0);
+  a.signal(id, 'output', '4abcd\r\n');
+  t.history.push({ kind: 'deploy', at: 2, round: 1 });
+  a.tick();
+  a.reconcile(t);
+  assert.equal(a.live.get(id).complete, 'First\n\nSecond');
+  assert.equal(a.events[0].kind, 'reviewed');
+  t.phase = 'fixing';
+  a.reconcile(t);
+  assert.equal(a.events.length, 0);
+  a.add({ kind: 'failed', run: 'a' });
+  const schedules = [{ id: 's' }];
+  const history = [{ id: 'a', status: 'failed', scheduleId: 's' }];
+  a.scheduleChanged({ schedules, history });
+  assert.equal(a.events.length, 1);
+  history.unshift({ id: 'b', status: 'running', scheduleId: 's' });
+  a.scheduleChanged({ schedules, history });
+  assert.equal(a.events.length, 0);
+  history[0].status = 'ok';
+  a.scheduleChanged({ schedules, history });
+  assert.equal(a.events.length, 0);
+});
+
+test('status watcher coalesces bursts, bounds parallelism and stops on unsubscribe', async () => {
+  const { Changes, relevantChange } = await import('../server/changes.js');
+  assert.ok(relevantChange('.git\\refs\\heads\\main'));
+  assert.ok(!relevantChange('.git/index.lock'));
+  assert.ok(!relevantChange('sub/node_modules/scripts/foo.js'));
+  let active = 0, peak = 0, closed = 0;
+  const calls = [], releases = [], frames = [];
+  const c = new Changes(async (path) => {
+    peak = Math.max(peak, ++active);
+    calls.push(path);
+    await new Promise((resolve) => releases.push(resolve));
+    active--;
+    return { files: [] };
+  }, () => ({ on() {}, close() { closed++; } }));
+  const repos = ['a', 'b', 'c'].map((path) => ({ path, exists: true }));
+  const client = { readyState: 1, send: (msg) => frames.push(msg) };
+  c.subscribe(client, repos);
+  for (let n = 0; n < 20; n++) c.queue(c.entries.get('a'));
+  assert.equal(active, 2);
+  while (releases.length) {
+    releases.shift()();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(peak, 2);
+  assert.equal(calls.length, 4);
+  assert.equal(frames.length, 3);
+  c.subscribe(client, []);
+  assert.equal(c.entries.size, 0);
+  assert.equal(closed, 3);
 });

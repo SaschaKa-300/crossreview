@@ -18,8 +18,9 @@ export const DEFAULT_PROMPTS = {
     '{{diff}}',
     '',
     'Look for bugs, edge cases, security problems, missing tests and anything that does not match the intent of the change. Do not modify any code.',
-    'Write your review as a concise, numbered list of concrete findings (file:line, problem, suggested fix) to {{review_file}} and then reply "review done".',
     '{{custom}}',
+    'Reply directly in this terminal with all findings, including file, line, problem and suggested fix. If there are none, say so. Do not write a review file.',
+    'Start the final reply with "Review {{review_id}}" on its own line and finish with "End review {{review_id}}" on its own line.',
   ].join('\n'),
   feedback: [
     'Here are the review comments from round {{round}} ({{reviewers}}).',
@@ -100,7 +101,11 @@ export function loadConfig() {
     return structuredClone(DEFAULT_CONFIG);
   }
   const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
-  return merge(DEFAULT_CONFIG, raw);
+  const config = merge(DEFAULT_CONFIG, raw);
+  // Migrate only the exact old default. Preserve customized file-based workflows.
+  const legacy = DEFAULT_PROMPTS.review.split('{{custom}}')[0] + 'Write your review as a concise, numbered list of concrete findings (file:line, problem, suggested fix) to {{review_file}} and then reply "review done".\n{{custom}}';
+  if (config.prompts.review === legacy) config.prompts.review = DEFAULT_PROMPTS.review;
+  return config;
 }
 
 export function saveConfig(cfg) {

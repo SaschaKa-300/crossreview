@@ -2,21 +2,41 @@ import { execFile } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
 
-function countLines(file) {
+// Recount only files whose size or timestamps changed. Cache numbers, never file contents.
+const counts = new Map();
+async function countLines(file) {
   try {
-    const st = fs.statSync(file);
+    const st = await fs.promises.lstat(file);
     if (!st.isFile() || st.size > 1024 * 1024) return 0;
-    const buf = fs.readFileSync(file);
-    if (buf.subarray(0, 8000).includes(0)) return 0;
-    let n = 0;
-    for (const b of buf) if (b === 10) n++;
-    return n + (buf.length && buf[buf.length - 1] !== 10 ? 1 : 0);
-  } catch {
-    return 0;
+    const key = [st.size, st.mtimeMs, st.ctimeMs, st.ino].join('/');
+    const cached = counts.get(file);
+    if (cached?.key === key) return cached.lines;
+    const buf = await fs.promises.readFile(file);
+    let lines = 0;
+    if (!buf.subarray(0, 8000).includes(0)) {
+      for (const byte of buf) if (byte === 10) lines++;
+      if (buf.length && buf.at(-1) !== 10) lines++;
+    }
+    if (counts.size >= 10000) counts.delete(counts.keys().next().value);
+    counts.set(file, { key, lines });
+    return lines;
+  } catch { return 0; }
+}
+
+// Share the subprocess budget between status, previews and review requests.
+const waiting = [];
+let active = 0;
+async function git(cwd, args, options) {
+  if (active >= 3) await new Promise((start) => waiting.push(start));
+  else active++;
+  try { return await runGit(cwd, args, options); }
+  finally {
+    if (waiting.length) waiting.shift()();
+    else active--;
   }
 }
 
-function git(cwd, args, { allowFail = false, maxBuffer = 64 * 1024 * 1024 } = {}) {
+function runGit(cwd, args, { allowFail = false, maxBuffer = 64 * 1024 * 1024 } = {}) {
   return new Promise((resolve, reject) => {
     execFile('git', args, { cwd, maxBuffer, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }, (err, stdout, stderr) => {
       if (err && !allowFail) return reject(new Error(stderr || err.message));
@@ -41,38 +61,40 @@ export async function diffBase(cwd) {
   return { sha: '4b825dc642cb6eb9a060e54bf8d69288fbee4904', label: 'empty' };
 }
 
-export async function repoStatus(cwd) {
+const scans = new Map();
+export function repoStatus(cwd) {
+  if (!scans.has(cwd)) scans.set(cwd, scanRepo(cwd).finally(() => scans.delete(cwd)));
+  return scans.get(cwd);
+}
+
+async function scanRepo(cwd) {
   const isRepo = (await git(cwd, ['rev-parse', '--is-inside-work-tree'], { allowFail: true })).trim() === 'true';
   if (!isRepo) return { isRepo: false, files: [] };
 
   const base = await diffBase(cwd);
-  const [branch, aheadBehind, nameStatus, numstat, untracked] = await Promise.all([
+  const [branch, aheadBehind, diff, untracked] = await Promise.all([
     git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'], { allowFail: true }),
     git(cwd, ['rev-list', '--left-right', '--count', '@{u}...HEAD'], { allowFail: true }),
-    git(cwd, ['diff', '--name-status', '-z', '-M', base.sha]),
-    git(cwd, ['diff', '--numstat', '-z', '-M', base.sha]),
+    git(cwd, ['diff', '--raw', '--numstat', '-z', '-M', base.sha, '--']),
     git(cwd, ['ls-files', '--others', '--exclude-standard', '-z']),
   ]);
 
   const files = new Map();
-  const ns = nameStatus.split('\0').filter((x) => x !== '');
-  for (let i = 0; i < ns.length; ) {
-    const code = ns[i++];
-    if (code.startsWith('R') || code.startsWith('C')) {
-      const from = ns[i++];
-      const to = ns[i++];
-      files.set(to, { path: to, from, status: 'R', add: 0, del: 0 });
-    } else {
-      const p = ns[i++];
-      files.set(p, { path: p, status: code[0], add: 0, del: 0 });
-    }
+  // --raw -z gives status and names first, then --numstat -z gives the counts.
+  const parts = diff.split('\0');
+  let i = 0;
+  while (parts[i]?.startsWith(':')) {
+    const code = parts[i++].split(' ').at(-1)[0];
+    const name = parts[i++];
+    if (code === 'R' || code === 'C') {
+      const to = parts[i++];
+      files.set(to, { path: to, from: name, status: 'R', add: 0, del: 0 });
+    } else files.set(name, { path: name, status: code, add: 0, del: 0 });
   }
-  // numstat -z: "add\tdel\tpath\0" or for renames "add\tdel\t\0from\0to\0"
-  const parts = numstat.split('\0');
-  for (let i = 0; i < parts.length; i++) {
+  for (; i < parts.length; i++) {
     const rec = parts[i];
     if (!rec) continue;
-    const m = rec.match(/^(-|\d+)\t(-|\d+)\t(.*)$/);
+    const m = rec.match(/^(-|\d+)\t(-|\d+)\t(.*)$/s);
     if (!m) continue;
     let p = m[3];
     if (p === '') { i += 2; p = parts[i]; }
@@ -83,8 +105,11 @@ export async function repoStatus(cwd) {
       f.binary = m[1] === '-';
     }
   }
-  for (const p of untracked.split('\0').filter(Boolean)) {
-    if (!files.has(p)) files.set(p, { path: p, status: '?', add: countLines(path.join(cwd, p)), del: 0 });
+  const paths = untracked.split('\0').filter((p) => p && !files.has(p));
+  for (let start = 0; start < paths.length; start += 6) {
+    await Promise.all(paths.slice(start, start + 6).map(async (p) => {
+      files.set(p, { path: p, status: '?', add: await countLines(path.join(cwd, p)), del: 0 });
+    }));
   }
 
   let ahead = 0, behind = 0;
@@ -95,6 +120,7 @@ export async function repoStatus(cwd) {
     isRepo: true,
     branch: branch.trim(),
     base: base.label,
+    baseSha: base.sha,
     ahead,
     behind,
     files: [...files.values()].sort((a, b) => a.path.localeCompare(b.path)),
@@ -114,10 +140,10 @@ export async function fileDiff(cwd, rel) {
 }
 
 /** Full diff of everything not yet pushed, including untracked files. */
-export async function fullDiff(cwd) {
-  const base = await diffBase(cwd);
-  let out = await git(cwd, ['diff', '-M', base.sha]);
-  const untracked = (await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0').filter(Boolean);
+export async function fullDiff(cwd, status) {
+  const sha = status?.baseSha || (await diffBase(cwd)).sha;
+  let out = await git(cwd, ['diff', '-M', sha, '--']);
+  const untracked = status ? status.files.filter((f) => f.status === '?').map((f) => f.path) : (await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0').filter(Boolean);
   for (const rel of untracked) out += await untrackedDiff(cwd, rel);
   return out;
 }
