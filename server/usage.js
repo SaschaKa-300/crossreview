@@ -1,5 +1,6 @@
-import { programName } from './command.js';
-import { IS_WIN, psQuote, shQuote } from './env.js';
+import { programName, splitCommand } from './command.js';
+import { cleanEnv, defaultShell, IS_WIN, jobArgs, psQuote, resolveCommand, shQuote } from './env.js';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +13,7 @@ import { CONFIG_DIR } from './config.js';
  *   after the first response). Our panes start claude with a status line that saves that JSON and
  *   then runs the user's own status line, so their footer stays the same.
  * - Codex writes `rate_limits.primary` (5 h) / `secondary` (weekly) into its session rollout files.
- * - Antigravity exposes nothing we can read.
+ * - Antigravity CLI 1.5.22+ reports a pair of limits per model group via `agy usage --json`.
  */
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -135,13 +136,69 @@ function codexUsage() {
   return { available: false, reason: 'No Codex session with limit info found yet in ~/.codex/sessions.' };
 }
 
-export function usageFor(agents) {
+export function parseAgyUsage(data) {
+  const groups = data?.command?.data?.groups;
+  const buckets = (Array.isArray(groups) ? groups : []).flatMap((g) =>
+    Array.isArray(g?.buckets) ? g.buckets.filter((b) =>
+      b && (b.id ? /^gemini-/i.test(b.id) : /^gemini\b/i.test(g.name))) : []);
+  const windows = [];
+  for (const [key, label, minutes] of [['5h', '5h', 300], ['weekly', 'week', 10080]]) {
+    const b = buckets.find((b) => b.window === key);
+    if (!b) continue;
+    // A disabled bucket can still report a full fraction when the weekly limit is exhausted.
+    const left = b.disabled ? 0 : b.remaining_fraction;
+    if (!Number.isFinite(left) || left < 0 || left > 1) continue;
+    const resetsAt = Date.parse(b.reset_time) || null;
+    const leftPct = left * 100;
+    windows.push({ label, minutes, usedPct: 100 - leftPct, leftPct, resetsAt });
+  }
+  if (!windows.length) return { available: false, reason: 'Antigravity reported no Gemini percentage limits.' };
+  return { available: true, updatedAt: Date.now(), windows };
+}
+
+async function queryAgy(token) {
+  const { found, program } = await resolveCommand(token);
+  if (!found || !path.isAbsolute(program)) return { available: false, reason: 'Antigravity CLI (agy) not found.' };
+  // Only the dedicated subcommand, never a prompt, resume flag or interactive pane.
+  const shim = IS_WIN && /\.(cmd|bat)$/i.test(program);
+  const args = shim ? jobArgs(`& ${psQuote(program)} usage --json`) : ['usage', '--json'];
+  const options = { cwd: os.homedir(), env: cleanEnv(), windowsHide: true, timeout: 10000, maxBuffer: 256 * 1024 };
+  const stdout = await new Promise((resolve, reject) => {
+    const child = execFile(shim ? defaultShell() : program, args, options,
+      (error, output) => error ? reject(error) : resolve(output));
+    child.stdin?.end();
+  });
+  return parseAgyUsage(JSON.parse(stdout.trim()));
+}
+
+// Share the in-flight check across panes, threads and browser tabs. No background timer.
+const agyCache = new Map();
+function agyUsage(command) {
+  // The "antigravity" binary can be the desktop editor. Only query the agy CLI.
+  const token = programName(command) === 'agy' ? splitCommand(command).token : 'agy';
+  const now = Date.now();
+  for (const [key, entry] of agyCache) if (now >= entry.until) agyCache.delete(key);
+  if (!agyCache.has(token)) {
+    const entry = { until: Infinity };
+    entry.value = queryAgy(token).catch(() => ({
+      available: false, reason: 'Quota unavailable. Check agy usage --json with CLI 1.5.22+ and a Google sign-in.',
+    })).then((result) => {
+      entry.until = now + (result.available ? 60000 : 300000);
+      return result;
+    });
+    agyCache.set(token, entry);
+  }
+  return agyCache.get(token).value;
+}
+
+export async function usageFor(agents, trackUsage = true) {
   const out = {};
-  for (const a of agents) {
+  await Promise.all(agents.map(async (a) => {
     const kind = kindOf(a.command);
     if (kind === 'claude') out[a.id] = claudeUsage();
     else if (kind === 'codex') out[a.id] = codexUsage();
+    else if (kind === 'agy') out[a.id] = trackUsage ? await agyUsage(a.command) : { available: false, reason: 'Usage tracking is off.' };
     else out[a.id] = { available: false, reason: `${a.name} doesn't expose its plan limits locally.` };
-  }
+  }));
   return out;
 }

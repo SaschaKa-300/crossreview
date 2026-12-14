@@ -849,12 +849,12 @@ app.get('/api/doctor', wrap(async (req, res) => {
 app.get('/api/running', (req, res) => res.json(runningByThread()));
 
 let usage;
-app.get('/api/usage', (req, res) => {
+app.get('/api/usage', wrap(async (req, res) => {
   if (usage?.config !== cfg || Date.now() - usage.at >= 15000) {
-    usage = { config: cfg, at: Date.now(), value: usageFor(activeAgents(cfg)) };
+    usage = { config: cfg, at: Date.now(), value: usageFor(activeAgents(cfg), cfg.trackUsage !== false) };
   }
-  res.json(usage.value);
-});
+  res.json(await usage.value);
+}));
 
 app.get('/api/jobs', (req, res) => res.json(jobs.list()));
 

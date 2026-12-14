@@ -224,6 +224,7 @@ function connect() {
         break;
       case 'config-changed':
         reloadState();
+        refreshUsage();
         break;
     }
   };
@@ -1926,19 +1927,26 @@ async function loadThreadList(offset = 0) {
 }
 
 // ---------------------------------------------------------------- plan limits
+let usageRequest = 0;
 async function refreshUsage() {
-  try { S.usage = await api('GET', '/api/usage'); } catch { return; }
+  if (document.hidden) return;
+  const request = ++usageRequest;
+  const usage = await api('GET', '/api/usage').catch(() => null);
+  if (!usage || request !== usageRequest) return;
+  S.usage = usage;
   renderUsage();
 }
 function renderUsage() {
-  for (const a of S.agents) {
+  for (const [i, a] of S.agents.entries()) {
     const p = S.panes[a.id];
     if (!p) continue;
     const box = $('.usage', p.el);
     box.innerHTML = '';
     const u = S.usage[a.id];
     if (!u) continue;
-    if (!u.available) { $('.pname', p.el).title = `${a.name} · ${u.reason}`; continue; }
+    $('.pname', p.el).title = `${a.name} · ${u.available ? 'Alt+' + (i + 1) : u.reason}`;
+    if (!u.available) continue;
+    const prefix = a.kind === 'agy' ? 'Gemini · ' : '';
     const fmt = (ts) => {
       if (!ts) return '';
       const mins = Math.max(0, Math.round((ts - Date.now()) / 60000));
@@ -1947,7 +1955,7 @@ function renderUsage() {
     for (const w of u.windows) {
       const left = Math.round(w.leftPct);
       const cls = left > 50 ? 'ok' : left > 20 ? 'mid' : 'low';
-      box.append(h('span', { class: `u ${cls}`, title: `${w.label === '5h' ? '5-hour' : w.label === 'week' ? 'Weekly' : w.label} limit: ${left}% left${w.resetsAt ? `, resets in ${fmt(w.resetsAt)}` : ''}\nAs of ${new Date(u.updatedAt).toLocaleTimeString()}` }, `${w.label === 'week' ? 'wk' : w.label} ${left}%`));
+      box.append(h('span', { class: `u ${cls}`, title: `${prefix}${w.label === '5h' ? '5-hour' : w.label === 'week' ? 'Weekly' : w.label} limit: ${left}% left${w.resetsAt ? `, resets in ${fmt(w.resetsAt)}` : ''}\nAs of ${new Date(u.updatedAt).toLocaleTimeString()}` }, `${w.label === 'week' ? 'wk' : w.label} ${left}%`));
     }
   }
 }

@@ -86,9 +86,50 @@ test('usage: codex rollout and claude status line files', async () => {
   const future = Math.floor(Date.now() / 1000) + 3600;
   fs.writeFileSync(path.join(dir, 'rollout-a.jsonl'), JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 30, window_minutes: 300, resets_at: future }, secondary: { used_percent: 90, window_minutes: 10080, resets_at: future } } } }) + '\n');
   process.env.CODEX_HOME = codexHome;
-  const u = usageFor([{ id: 'codex', name: 'Codex', command: 'codex' }, { id: 'agy', name: 'Antigravity', command: 'agy' }]);
+  const u = await usageFor([{ id: 'codex', name: 'Codex', command: 'codex' }, { id: 'agy', name: 'Antigravity', command: 'agy' }], false);
   assert.deepEqual(u.codex.windows.map((w) => [w.label, w.leftPct]), [['5h', 70], ['week', 10]]);
   assert.equal(u.agy.available, false);
+});
+
+test('Antigravity reports only Gemini, including exhausted and partially available limits', async () => {
+  const { parseAgyUsage } = await import('../server/usage.js');
+  const thirdParty = { name: 'Claude and GPT models', buckets: [
+    { id: '3p-5h', window: '5h', remaining_fraction: 1 },
+    { id: '3p-weekly', window: 'weekly', remaining_fraction: 0.97 },
+  ] };
+  const parse = (...buckets) => parseAgyUsage({ command: { data: { groups: [thirdParty, { name: 'Gemini Models', buckets }] } } });
+  const weekly = { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0 };
+  const blocked = parse(weekly, { id: 'gemini-5h', window: '5h', remaining_fraction: 1, disabled: true });
+  assert.deepEqual(blocked.windows.map(w => [w.label, w.leftPct]), [['5h', 0], ['week', 0]]);
+  assert.equal(parse().available, false);
+  assert.equal(parse({ window: '5h', remaining_fraction: null }).available, false);
+  assert.equal(parseAgyUsage({}).available, false);
+  assert.deepEqual(parse(weekly).windows.map(w => w.label), ['week']);
+});
+
+test('Antigravity runs a single isolated usage command across concurrent panes and refreshes', async () => {
+  const { usageFor } = await import('../server/usage.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy with spaces '));
+  const win = process.platform === 'win32';
+  const program = path.join(dir, win ? 'agy.cmd' : 'agy');
+  const calls = path.join(dir, 'calls');
+  fs.writeFileSync(program, win
+    ? '@echo off\r\n>>"%~dp0calls" echo %*\r\ntype "%~dp0usage.json"\r\n'
+    : '#!/bin/sh\ncd "$(dirname "$0")"\necho "$@" >> calls\ncat usage.json\n', { mode: 0o755 });
+  const reset = Date.now() + 3600000;
+  const groups = [{ name: 'Gemini Models', buckets: [
+    { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.72 },
+    { id: 'gemini-5h', window: '5h', remaining_fraction: 0.25, reset_time: new Date(reset).toISOString() },
+  ] }];
+  fs.writeFileSync(path.join(dir, 'usage.json'), JSON.stringify({ command: { name: 'usage', data: { groups } } }));
+  const agents = [{ id: 'a', command: `"${program}" --continue` }, { id: 'b', command: `"${program}" --model example` }];
+  assert.equal((await usageFor(agents, false)).a.available, false);
+  assert.equal(fs.existsSync(calls), false);
+  const [first, second] = await Promise.all([usageFor(agents), usageFor(agents)]);
+  assert.deepEqual(first.a.windows.map(w => [w.label, w.leftPct, w.resetsAt]), [['5h', 25, reset], ['week', 72, null]]);
+  assert.deepEqual(first.a, second.b);
+  assert.deepEqual((await usageFor(agents)).b, first.a);
+  assert.equal(fs.readFileSync(calls, 'utf8').trim(), 'usage --json');
 });
 
 test('resume commands per agent', async () => {

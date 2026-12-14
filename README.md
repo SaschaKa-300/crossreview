@@ -46,9 +46,10 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   stays visible until you choose **Start** or **Restart**. Only the last thread that used Antigravity is eligible
   for `agy --continue`, which opens the workspace's most recent conversation. Use
   [`/resume`](https://antigravity.google/docs/cli/commands/resume/) to find the original task if needed.
-- **Plan limits left.** Pane footers show how much of the 5-hour and weekly limit is left for Claude Code (from its
-  status line data, Pro/Max/Ultra plans, after its first reply) and Codex (from its session files). Antigravity does
-  not expose its limits, so its pane omits the indicator.
+- **Plan limits left.** Pane footers show 5-hour and weekly percentages for Claude Code (Pro/Max/Ultra after the
+  first reply), Codex (from session files) and Antigravity (Gemini only). Hover for reset times. Antigravity needs
+  [CLI 1.5.22 or later](https://antigravity.google/docs/cli/commands/usage/) and Google sign-in. Crossreview runs
+  `agy usage --json` at most once a minute while visible and shares the result across threads.
 - **Multi-repo file tree.** Click a file or folder to insert its path into the active agent (`@path` for Claude and
   Antigravity, a plain path for Codex), or drag it onto any agent. Alt-click or the eye button opens a read-only preview.
   Right-click a file in **Files** or **Changes** to edit it or reveal it in Explorer, Finder or your Linux file manager.
@@ -247,8 +248,8 @@ Everything is editable in ⚙ Settings (or `~/.crossreview/config.json`):
   `threads.json` once and leaves it as a backup. That backup can contain threads deleted after migration.
   Saved terminal output lives in `~/.crossreview/transcripts/`. Quit Crossreview before copying the data folder.
 - Claude Code panes are started with `--settings` pointing to a small status line script that records the plan-limit
-  numbers and then runs your own status line, so your Claude footer looks the same. Turn it off with
-  `"trackUsage": false` in the config. If an agent's
+  numbers and then runs your own status line, so your Claude footer looks the same. Set
+  `"trackUsage": false` in the config to disable this script and Antigravity quota checks. If an agent's
 sandbox won't let it write there, the grab-from-terminal fallback still works.
 
 ## Security
