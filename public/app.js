@@ -183,7 +183,7 @@ function connect() {
         break;
       case 'output':
         if (pane) {
-          pane.afterReplay(() => pane.term.write(msg.data));
+          pane.write(msg.data);
           if (S.loop?.phase === 'reviewing' && S.loop.reviewers.includes(pane.agent.id)) checkReplies();
         }
         break;
@@ -252,7 +252,7 @@ function showExit(pane, msg) {
 
 function buildPanes() {
   const wrap = $('#panes');
-  for (const p of Object.values(S.panes)) { p.remember(); p.disposed = true; p.observer.disconnect(); p.term.dispose(); }
+  for (const p of Object.values(S.panes)) p.dispose();
   S.panes = {};
   wrap.replaceChildren();
   if (!S.agents.some((a) => a.id === S.activeId)) S.activeId = S.agents[0]?.id;
@@ -342,8 +342,7 @@ function buildPanes() {
 
     pane.observer = new ResizeObserver(debounce(() => {
       reportVisible();
-      if (!body.clientWidth || !body.clientHeight || S.panes[agent.id] !== pane) return;
-      try { fit.fit(); } catch {}
+      pane.repaint();
     }, 60));
     pane.observer.observe(body);
 
@@ -2141,9 +2140,14 @@ await selectRepo(S.repo);
 const savedTab = localStorage.getItem('aw.tab');
 if (savedTab && savedTab !== 'files') document.querySelector(`.tabs button[data-tab="${savedTab}"]`)?.click();
 refreshUsage();
+function repaintTerminals() {
+  for (const pane of Object.values(S.panes)) pane.repaint();
+}
+window.addEventListener('focus', repaintTerminals);
+window.addEventListener('pageshow', repaintTerminals);
 document.addEventListener('visibilitychange', () => {
   reportVisible();
   watchChanges();
-  if (!document.hidden) { refreshUsage(); pollReviews(); }
+  if (!document.hidden) { repaintTerminals(); refreshUsage(); pollReviews(); }
 });
 setInterval(() => { if (!document.hidden) refreshUsage(); }, 60000);

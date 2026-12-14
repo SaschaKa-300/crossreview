@@ -458,6 +458,65 @@ test('terminal transcripts preserve grid boundaries across restarts and scrollba
   assert.deepEqual(replaySizes(t), [[0, 70, 35]]);
 });
 
+test('terminal recovery waits for queued output, coalesces redraws and skips hidden panes', async (t) => {
+  const { bindTerminal } = await import('../public/terminal-view.js');
+  const frames = new Map(), writes = [], paints = [];
+  let id = 0;
+  globalThis.document = { hidden: false };
+  globalThis.requestAnimationFrame = (fn) => { frames.set(++id, fn); return id; };
+  globalThis.cancelAnimationFrame = (key) => frames.delete(key);
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+  });
+  function draw() {
+    assert.equal(frames.size, 1);
+    const [key, fn] = frames.entries().next().value;
+    frames.delete(key);
+    fn();
+  }
+  const body = { clientWidth: 800, clientHeight: 450, addEventListener() {} };
+  const pane = {
+    term: {
+      cols: 80, rows: 25, onScroll() {}, dispose() {},
+      buffer: { active: { type: 'normal', viewportY: 0, baseY: 0 }, onBufferChange() {} },
+      write: (data, done) => writes.push({ data, done }),
+      refresh: (start, end) => paints.push([start, end]),
+    },
+    fit: { proposeDimensions: () => ({ cols: 80, rows: 25 }), fit: () => assert.fail('unexpected resize') },
+    observer: { disconnect() {} },
+  };
+  bindTerminal(pane, 'test', body, {});
+  document.hidden = true;
+  pane.write('background');
+  pane.repaint();
+  assert.equal(frames.size, 0);
+  document.hidden = false;
+  pane.repaint();
+  pane.repaint();
+  draw();
+  assert.deepEqual(writes.map(w => w.data), ['background', '']);
+  assert.deepEqual(paints, []);
+  writes.at(-1).done();
+  assert.deepEqual(paints, [[0, 24]]);
+
+  pane.repaint();
+  body.clientWidth = 0;
+  draw();
+  assert.equal(writes.length, 2);
+  body.clientWidth = 800;
+  for (let i = 0; i < 10; i++) pane.write('x'.repeat(512));
+  assert.equal(frames.size, 0);
+  await new Promise(resolve => setTimeout(resolve, 350));
+  draw();
+  writes.at(-1).done();
+  assert.deepEqual(paints, [[0, 24], [0, 24]]);
+  pane.repaint();
+  pane.dispose();
+  assert.equal(frames.size, 0);
+});
+
 test('read output joins wrapped rows with spaces while preserving hard line breaks', async () => {
   const { linesOf } = await import('../public/terminal-view.js');
   const rows = ['one  ', 'two  ', '     ', 'three'];

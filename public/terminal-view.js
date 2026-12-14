@@ -94,9 +94,10 @@ export function bindTerminal(p, id, body, jump, readOutput) {
     else term.scrollPages(key === 'PageUp' ? -1 : 1);
   }, true);
 
+  const hasLayout = () => !document.hidden && body.clientWidth && body.clientHeight;
   const measure = fit.fit.bind(fit);
   fit.fit = () => {
-    if (p.replaying || !body.clientWidth || !body.clientHeight) return;
+    if (p.replaying || !hasLayout()) return;
     const dims = fit.proposeDimensions();
     if (!dims || (dims.cols === term.cols && dims.rows === term.rows)) return;
     const place = anchor(term);
@@ -104,12 +105,61 @@ export function bindTerminal(p, id, body, jump, readOutput) {
     if (place) restore(term, place);
     update();
   };
-  p.remember = () => {
-    if (p.replaying) return;
-    const place = anchor(term);
-    positions.delete(id);
-    if (place) positions.set(id, place);
-    if (positions.size > 100) positions.delete(positions.keys().next().value);
+
+  // A window can return with stale rows even when the grid hasn't changed.
+  // Wait for layout and all previously queued writes, then redraw just the
+  // viewport. Never force a PTY resize or replay scrollback to fix the display.
+  let frame;
+  const canPaint = () => !p.disposed && !p.replaying && hasLayout();
+  p.repaint = () => {
+    if (frame !== undefined || p.disposed || p.replaying || document.hidden) return;
+    frame = requestAnimationFrame(() => {
+      if (!canPaint()) { frame = undefined; return; }
+      term.write('', () => {
+        frame = undefined;
+        if (!canPaint()) return;
+        fit.fit();
+        term.refresh(0, term.rows - 1);
+      });
+    });
+  };
+
+  // Coalesce a stream of small chunks into one repair after a large burst.
+  // Limit the wait for agents that keep streaming progress indefinitely.
+  let burstTimer, volume = 0, lastWrite = 0;
+  p.write = (data) => p.afterReplay(() => {
+    term.write(data);
+    if (document.hidden) return;
+    const now = performance.now();
+    if (now - lastWrite > 250 && !burstTimer) volume = 0;
+    lastWrite = now;
+    volume += data.length;
+    if (burstTimer || volume < 1024) return;
+    function settle() {
+      const time = performance.now();
+      if (time - lastWrite < 150 && time - now < 1000) {
+        burstTimer = setTimeout(settle, 150);
+        return;
+      }
+      burstTimer = undefined;
+      volume = 0;
+      p.repaint();
+    }
+    burstTimer = setTimeout(settle, 150);
+  });
+
+  p.dispose = () => {
+    p.disposed = true;
+    cancelAnimationFrame(frame);
+    clearTimeout(burstTimer);
+    if (!p.replaying) {
+      const place = anchor(term);
+      positions.delete(id);
+      if (place) positions.set(id, place);
+      if (positions.size > 100) positions.delete(positions.keys().next().value);
+    }
+    p.observer.disconnect();
+    term.dispose();
   };
 
   // Writes are asynchronous. Replay each span at its recorded dimensions
@@ -121,6 +171,7 @@ export function bindTerminal(p, id, body, jump, readOutput) {
       p.afterReplay(() => {
         term.options.disableStdin = false;
         if (msg.data) term.write(msg.data);
+        p.repaint();
         done?.();
       });
       return;
@@ -149,7 +200,7 @@ export function bindTerminal(p, id, body, jump, readOutput) {
         term.write(msg.data.slice(start, offset), next);
         return;
       }
-      const target = body.clientWidth && body.clientHeight && fit.proposeDimensions();
+      const target = hasLayout() && fit.proposeDimensions();
       term.resize(target?.cols || cols, target?.rows || rows);
       p.replaying = false;
       term.options.disableStdin = msg.type === 'snapshot';
@@ -162,6 +213,7 @@ export function bindTerminal(p, id, body, jump, readOutput) {
       });
       done?.();
       for (const fn of pending.splice(0)) fn();
+      p.repaint();
     }
     next();
   };
