@@ -296,6 +296,9 @@ body.tinted #topbar { background: linear-gradient(100deg, color-mix(in srgb, var
 .doctor-row button { white-space: normal; text-align: left; }
 .agent-list { display: flex; flex-direction: column; gap: 4px; }
 .agent-row { display: grid; grid-template-columns: 18px 30px minmax(0,1fr) minmax(0,1.6fr) 70px minmax(0,.9fr) minmax(0,1fr) 56px; gap: 6px; align-items: center; }
+.model-row { display: grid; grid-template-columns: 105px minmax(0,1fr) minmax(0, .6fr); align-items: center; gap: 8px; margin: 6px 0; color: var(--muted); }
+.model-row :is(input, select) { min-width: 0; width: 100%; }
+.model-row + strong { display: block; margin-top: 14px; }
 .agent-row.hdr { font-size: 11px; color: var(--muted); }
 .agent-row input { width: 100%; min-width: 0; }
 .agent-row input[type=color] { height: 26px; padding: 0 2px; }

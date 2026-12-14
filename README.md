@@ -22,7 +22,7 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
 - **Pictures and files.** Click the paperclip in a pane, paste a screenshot (`⌘V` / `Ctrl+V`) or drop pictures and files onto an agent pane. They are
   saved under `~/.crossreview/attachments/` and their path goes to the agent, as a terminal does when you drop a file,
   so Claude Code and Codex attach them as images.
-- **Threads name themselves.** After the third message in a thread, its dev agent is asked once, in a separate one-shot
+- **Threads name themselves.** The first agent you send a message to becomes the developer and is asked once, in a separate one-shot
   run, for a short title. A name you typed yourself is never replaced. Right-click a thread tab, or use the trash icon in the
   history, to delete a thread with its saved output and review files.
 - **Searchable thread history.** The Threads tab searches thread names, your custom prompt lines, review files and
@@ -51,13 +51,20 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   with +/- counts. Crossreview watches the current repo while the window is visible. Choose **Show other repositories**
   in Changes to include the rest. Click a file to open its diff.
 - **Review loop.**
-  - Open the roles dropdown above the instructions to pick the **Dev** and **Reviewers**.
+  - Send your first task in any agent pane. Open **Roles** to change the developer or reviewers.
+  - In **Settings → Models & thinking**, set different development and review models and thinking levels
+    for each Codex or Claude Code pane. Leave a field blank for the CLI default. Restart existing panes to apply changes.
   - **Request review** pastes your saved review prompt into each reviewer, with the changed-file list and the diff
     (inline if small, otherwise as a file path), plus an optional custom line. Each reviewer replies in the terminal.
   - **Send reviews** sends all paragraphs of each final reply to the developer. The default prompt puts a unique
     marker on either side of the answer. If the markers are missing, check the editable preview. Choose
     **Full terminal output** to recover anything missed, or select specific text in the terminal before sending.
+    Crossreview can recover the final reply from the matching local Codex or Claude conversation when the screen redraws.
     You can also use **Send reply to dev…** in a reviewer’s pane menu outside a review round.
+  - **Auto-send to dev** is off by default. Check it in **Roles** before requesting a review to send one combined
+    reply per round in this thread. It waits for all reviewers and an idle developer. Uncheck it to cancel.
+    A draft, a changed developer session, incomplete replies or opening the feedback preview leaves handoff manual.
+    Auto-send requires automatic Enter and the terminal review workflow. It never requests another review on its own.
   - A round counter in the top bar tracks round 1, 2, 3… Click it to adjust or see the history. **New thread** starts at round 1.
 - **Commit / Push / Deploy** buttons per repo, with configurable commands. Output streams into the Jobs drawer.
   Deploy always asks for confirmation.
@@ -142,7 +149,7 @@ arguments are left alone. Set `"codexInline": false` in the raw configuration to
 
 ## Memory and history
 
-New threads start only the developer by default. Change this in **Settings**. Crossreview keeps up to two eligible
+New threads start one agent by default. You can start any other agent and send it the first task. Change this in **Settings**. Crossreview keeps up to two eligible
 idle background agents ready for quick switching, for up to five minutes. Adjust **Idle background agents**
 and **Sleep after** in Settings. Set the limit to zero for the lowest idle memory use. Low free memory and
 **Mark complete** release eligible processes sooner.

@@ -471,7 +471,7 @@ function renderRoles() {
   for (const [id, p] of Object.entries(S.panes)) {
     const role = $('.role', p.el);
     const isDev = id === S.loop.dev;
-    const isRev = S.loop.reviewers.includes(id);
+    const isRev = S.loop.dev && S.loop.reviewers.includes(id);
     role.className = `role ${isDev ? 'dev' : isRev ? 'rev' : ''}`;
     role.textContent = p.shellOnly ? 'Shell' : isDev ? 'Dev' : isRev ? 'Reviewer' : '';
   }
@@ -481,9 +481,10 @@ function renderRoles() {
 function grabTerminalText(id) {
   const p = S.panes[id];
   if (!p) return '';
-  const buf = p.term.buffer.active;
-  const start = p.marker && !p.marker.isDisposed && buf.type === 'normal' ? p.marker.line : Math.max(0, buf.length - 300);
-  return linesOf(buf, start).replace(/\n{3,}/g, '\n\n').trim();
+  const { active, normal } = p.term.buffer;
+  // A full-screen repaint can put the entire answer above the paste marker.
+  const text = [linesOf(normal, Math.max(0, normal.length - 1200)), active.type === 'alternate' ? linesOf(active) : ''];
+  return text.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 async function readOutput(id) {
@@ -865,8 +866,9 @@ function renderLoop() {
   $('#steps').replaceChildren(...['Implement','Review','Fix','Complete'].map((text, i) =>
     h('span', { class: i < step || complete ? 'done' : i === step ? 'current' : '' }, i < step || complete ? icon('check', 13) : null, text)));
   $('#round-badge').replaceChildren(icon('retry', 14), `Round ${L.round}`);
-  $('#btn-roles').replaceChildren(h('span', {}, reviewing ? 'Roles' : [agentName(L.dev), L.reviewers.map(agentName).join(' + ') || 'Choose reviewers'].join(' → ')), icon('down', 14));
-  $('#btn-review').classList.toggle('hidden', reviewing || complete);
+  $('#btn-roles').replaceChildren(h('span', {}, reviewing || !L.dev ? 'Roles' : [agentName(L.dev), L.reviewers.map(agentName).join(' + ') || 'Choose reviewers'].join(' → ')), icon('down', 14));
+  $('#btn-review').classList.toggle('hidden', !L.dev || reviewing || complete);
+  $('.loop-row.prompt').classList.toggle('hidden', !L.dev && !complete);
   updateReviewAction();
   $('#btn-feedback').classList.toggle('hidden', !reviewing);
   $('#btn-feedback').textContent = 'Send reviews to ' + agentName(L.dev);
@@ -875,8 +877,16 @@ function renderLoop() {
   $('#repeat').classList.toggle('hidden', !reviewing);
   $('#custom-line').classList.toggle('hidden', complete);
   $('#custom-line').placeholder = reviewing ? 'Instructions for ' + agentName(L.dev) : 'Review instructions';
+  const auto = $('#auto-feedback');
+  auto.checked = !!L.autoFeedback;
+  auto.disabled = (!S.config.autoSubmit || reviewing) && !auto.checked;
+  $('#preview-toggle').checked = !L.autoFeedback && localStorage.getItem('aw.preview') === '1';
+  auto.onchange = async () => {
+    if (await updateLoop({ autoFeedback: auto.checked }) === false) auto.checked = !!L.autoFeedback;
+  };
   const dev = $('#dev-pick');
-  dev.replaceChildren(...S.agents.map((a) => h('option', { value: a.id, selected: L.dev === a.id }, a.name)));
+  dev.replaceChildren(...(L.dev ? [] : [h('option', { value: '', selected: true, disabled: true }, 'First message')]),
+    ...S.agents.map((a) => h('option', { value: a.id, selected: L.dev === a.id }, a.name)));
   dev.onchange = () => updateLoop({ dev: dev.value, reviewers: L.reviewers.filter((id) => id !== dev.value) });
   const rev = $('#rev-pick');
   rev.replaceChildren();
@@ -903,7 +913,7 @@ async function updateLoop(patch) {
 
 function terminalReview(id, key) {
   const pane = S.panes[id];
-  if (!pane || !key || pane.shellOnly || pane.stopped) return '';
+  if (!pane || !key || pane.shellOnly) return '';
   if (pane.reply?.key === key) return pane.reply.text;
   const text = markedReview(grabTerminalText(id), key);
   if (text) {
@@ -961,7 +971,7 @@ function updateReviewAction() {
 
 async function requestReview() {
   const L = S.loop;
-  if (!L) return;
+  if (!L?.dev) return toast('Send a message to an agent first.');
   const reviewers = L.reviewers.filter((r) => r !== L.dev);
   const stopped = reviewers.filter((id) => S.panes[id]?.stopped);
   if (stopped.length) { stopped.forEach((id) => attachPane(id, true)); return; }
@@ -985,38 +995,41 @@ async function requestReview() {
 }
 
 async function doReview(reviewers, custom, overrides, reviewId) {
-  const r = await api('POST', '/api/loop/review', { reviewers, custom, overrides, reviewId });
+  const autoFeedback = !!S.loop.autoFeedback && !$('#preview-toggle').checked;
+  const r = await api('POST', '/api/loop/review', { reviewers, custom, overrides, reviewId, autoFeedback });
   $('#custom-line').value = '';
+  if (autoFeedback && !r.automatic) return toast('Review requested. Send feedback manually this round.');
   toast(`Review requested from ${reviewers.map(agentName).join(' & ')} (${r.fileCount} files).`, 'ok');
 }
 
 async function sendFeedback({ only, forcePreview = false } = {}) {
   const L = S.loop;
+  if (!L?.dev) return toast('Send a message to an agent first.');
   const reviewers = only ? [only] : L?.reviewers || [];
   if (!reviewers.length) return toast('Pick at least one reviewer first.', 'err');
   const custom = $('#custom-line').value.trim();
   const key = L.phase === 'reviewing' && currentReview(L)?.reviewId;
   try {
     const overrides = {};
-    const uncertain = [];
-    const st = L.phase === 'reviewing' ? await api('GET', '/api/loop/reviews') : {};
+    const choices = [];
+    const st = L.phase === 'reviewing' ? await api('GET', '/api/loop/reviews?output=1') : {};
     if (S.thread !== L.id) return;
     for (const id of reviewers) {
       const pane = S.panes[id];
       const selection = pane?.term.getSelection().trim();
-      const exact = terminalReview(id, key);
-      if (selection) { overrides[id] = selection; forcePreview = true; }
-      else if (exact) overrides[id] = exact;
-      else if (st[id]?.text) { overrides[id] = st[id].text; forcePreview = true; }
-      else if (!st[id]?.ready) {
-        const output = pane?.shellOnly || pane?.stopped ? '' : grabTerminalText(id);
-        const reply = finalReply(output);
-        overrides[id] = reply;
-        uncertain.push({ id, output, reply });
-      }
+      if (selection) { overrides[id] = selection; forcePreview = true; continue; }
+      const result = st[id] || {};
+      const exact = terminalReview(id, key) || result.text;
+      if (!exact && result.ready && !result.reply) continue; // Explicit review file.
+      const screen = pane?.shellOnly ? '' : grabTerminalText(id);
+      const output = result.output || screen || result.reply || exact || '';
+      const reply = result.reply || exact || finalReply(result.scoped ? output : screen || output) || output;
+      if (!exact) forcePreview = true;
+      overrides[id] = reply;
+      choices.push({ id, output, reply });
     }
-    const args = { custom, reviewers, overrides };
-    if (!forcePreview && !uncertain.length && !$('#preview-toggle').checked) return await doFeedback(args);
+    const args = { custom, reviewers, overrides, reviewId: key || undefined };
+    if (!forcePreview && !$('#preview-toggle').checked) return await doFeedback(args);
 
     const draft = async () => api('POST', '/api/loop/feedback', { ...args, preview: true });
     const initial = await draft();
@@ -1025,7 +1038,7 @@ async function sendFeedback({ only, forcePreview = false } = {}) {
     const body = [];
     const sources = [];
     let updating = false;
-    for (const { id, output, reply } of uncertain) {
+    for (const { id, output, reply } of choices) {
       const select = h('select', { 'aria-label': agentName(id) + ' output' },
         h('option', { value: 'reply' }, 'Final reply'), h('option', { value: 'all' }, 'Full terminal output'));
       select.onchange = async () => {
@@ -1071,7 +1084,7 @@ function roundDialog() {
   const round = h('input', { type: 'number', min: '1', value: S.loop.round, style: { width: '90px' } });
   const phase = h('select', {}, ['implementing', 'reviewing', 'fixing', 'complete'].map((p) => h('option', { value: p, selected: S.loop.phase === p }, p)));
   const hist = (S.loop.history || []).slice(-12).map((e) => h('div', { class: 'empty', style: { padding: 0 } },
-    `${new Date(e.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · round ${e.round} · ${e.kind}${e.to ? ' → ' + e.to.map(agentName).join(', ') : ''}${e.repo ? ' ' + e.repo : ''}${e.custom ? ` · “${e.custom}”` : ''}`));
+    `${new Date(e.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · round ${e.round} · ${e.automatic ? 'auto-sent feedback' : e.kind}${e.to ? ' → ' + e.to.map(agentName).join(', ') : ''}${e.repo ? ' ' + e.repo : ''}${e.custom ? ` · “${e.custom}”` : ''}`));
   modal({
     title: 'Review rounds',
     body: [h('div', { style: { display: 'flex', gap: '12px' } }, field('Round', round), field('Phase', phase)), h('div', { class: 'field' }, h('span', {}, 'History'), hist.length ? hist : h('div', { class: 'empty', style: { padding: 0 } }, 'Nothing yet'))],
@@ -1288,6 +1301,32 @@ function settingsDialog() {
     cwd: h('input', { value: a.cwd || '', placeholder: '(repo / workspace root)' }),
   });
   let agentRows = c.agents.map(makeRow);
+  const profiles = h('details', { class: 'hidden' }, h('summary', {}, 'Models & thinking'));
+  api('GET', '/api/model-options').then((options) => {
+    for (const { id, models, efforts } of options) {
+      const row = agentRows.find((r) => r.a.id === id);
+      if (!row) continue;
+      const list = h('datalist', { id: 'models-' + id }, models.map((m) => h('option', { value: m.id })));
+      profiles.append(list, h('strong', {}, row.name.value));
+      row.profiles = {};
+      for (const [role, label] of [['dev', 'Development'], ['review', 'Review']]) {
+        const saved = row.a.profiles?.[role];
+        const prefix = row.name.value + ' ' + label;
+        const model = h('input', { list: list.id, value: saved?.model || '', placeholder: 'Default model', 'aria-label': prefix + ' model' });
+        const effort = h('select', { 'aria-label': prefix + ' thinking' });
+        const populate = (selected) => {
+          const levels = models.find((m) => m.id === model.value.trim())?.efforts || efforts;
+          effort.replaceChildren(h('option', { value: '' }, 'Default thinking'),
+            ...levels.filter((v) => efforts.includes(v)).map((v) => h('option', { selected: v === selected, value: v }, v)));
+        };
+        populate(saved?.effort);
+        model.oninput = () => populate(effort.value);
+        profiles.append(h('div', { class: 'model-row' }, label, model, effort));
+        row.profiles[role] = { model, effort };
+      }
+      profiles.classList.remove('hidden');
+    }
+  }).catch((e) => toast(e.message, 'err'));
   const agentList = h('div', { class: 'agent-list' });
   const drawAgents = () => {
     agentList.replaceChildren(
@@ -1363,13 +1402,13 @@ function settingsDialog() {
         h('button', { onclick: async () => { try { const [p] = await pickFolders({ prompt: 'Folder that holds your repos', start: root.value }); if (p) root.value = p; } catch (e) { toast(e.message, 'err'); } } }, 'Browse…')),
         'Git repositories directly inside this folder appear automatically'),
       h('div', { class: 'field' }, h('span', {}, 'Agents', h('span', { class: 'help' }, S.windows ? ' · use commands or paths like "C:\\Program Files\\Tool\\agent.exe" --flag' : ' · one pane per enabled agent, in this order')), agentList, h('div', {}, presetPick)),
-      doctorBox,
+      doctorBox, profiles,
       h('div', { class: 'preferences' },
         h('label', { class: 'check' }, 'Theme', theme),
         h('label', { class: 'check' }, notify, 'Desktop notifications'),
         h('label', { class: 'check' }, 'Terminal font size', fontSize),
         S.windows && h('label', { class: 'check' }, openAsTab, 'Open in a browser tab on next launch'),
-        h('label', { class: 'check' }, onDemand, 'Start only the developer in new threads'),
+        h('label', { class: 'check' }, onDemand, 'Start only one agent in new threads'),
         h('label', { class: 'check', title: 'Applies to idle agents that can safely resume. Low memory can put them to sleep sooner.' }, 'Idle background agents', idleLimit),
         h('label', { class: 'check' }, 'Sleep after', idleDelay, 'min'),
         h('label', { class: 'check' }, autoSubmit, 'Press Enter after pasting prompts'),
@@ -1397,7 +1436,11 @@ function settingsDialog() {
         try { next = jsonWrap.classList.contains('hidden') ? collect() : JSON.parse(json.value); } catch (e) { toast(`Invalid JSON: ${e.message}`, 'err'); return false; }
         if (!fontSize.value || !fontSize.checkValidity()) { fontSize.reportValidity(); return false; }
         if (!Array.isArray(next?.agents)) throw new Error('Config needs a list of agents.');
-        const commandsChanged = next.agents.some((a) => c.agents.find((o) => o.id === a.id)?.command !== a.command || (c.agents.find((o) => o.id === a.id)?.cwd || '') !== (a.cwd || ''));
+        const commandsChanged = next.agents.some((a) => {
+          const old = c.agents.find((o) => o.id === a.id);
+          return old?.command !== a.command || (old?.cwd || '') !== (a.cwd || '') ||
+            JSON.stringify(old?.profiles) !== JSON.stringify(a.profiles);
+        });
         await api('PUT', '/api/config', next);
         localStorage.setItem('aw.theme', theme.value);
         localStorage.setItem('aw.notify', notify.checked ? '1' : '');
@@ -1406,7 +1449,7 @@ function settingsDialog() {
           localStorage.setItem('aw.fontSize', fontSize.value);
           for (const id of Object.keys(S.panes)) layout.zoom(id, 0);
         }
-        toast(commandsChanged ? 'Saved. Restart a pane from its menu to use its new command or folder.' : 'Saved.', 'ok');
+        toast(commandsChanged ? 'Saved. Restart affected panes to apply changes.' : 'Saved.', 'ok');
       },
     }],
   });
@@ -1424,6 +1467,12 @@ function settingsDialog() {
       prompts: { ...c.prompts, review: review.value, feedback: feedback.value },
       agents: agentRows.map((r) => {
         const out = { ...r.a, name: r.name.value.trim() || r.a.id, command: r.command.value.trim(), pathPrefix: r.prefix.value, color: r.color.value, enabled: r.enabled.checked };
+        if (r.profiles) {
+          delete out.profiles;
+          for (const [role, { model, effort }] of Object.entries(r.profiles)) {
+            if (model.value.trim() || effort.value) (out.profiles ||= {})[role] = { model: model.value.trim(), effort: effort.value };
+          }
+        }
         if (r.cwd.value.trim()) out.cwd = S.windows ? r.cwd.value.trim().replace(/^"(.*)"$/, '$1') : r.cwd.value.trim(); else delete out.cwd;
         if (r.cont.value.trim()) out.continueArgs = r.cont.value.trim(); else delete out.continueArgs;
         return out;
@@ -1439,7 +1488,7 @@ async function reloadState({ rebuild = false } = {}) {
   if (S.thread !== current) return;
   const agentsChanged = JSON.stringify(st.agents.map((a) => [a.id, a.name, a.color, a.cwd])) !== JSON.stringify(S.agents.map((a) => [a.id, a.name, a.color, a.cwd]));
   const reposChanged = JSON.stringify(st.repos.map((r) => [r.path, r.name, r.color, r.logo])) !== JSON.stringify(S.repos.map((r) => [r.path, r.name, r.color, r.logo]));
-  if (!S.config && st.config.startOnDemand && st.thread) S.activeId = st.thread.dev;
+  if (!S.config && st.config.startOnDemand && st.thread) S.activeId = st.thread.dev || st.thread.preferredDev;
   S.config = st.config;
   S.home = st.home;
   S.sep = st.sep;
@@ -1547,7 +1596,7 @@ async function selectThread(id) {
   const thread = await api('GET', `/api/threads/${id}`);
   if (S.thread !== id) return;
   S.loop = thread;
-  if (S.config?.startOnDemand) S.activeId = thread.dev;
+  if (S.config?.startOnDemand) S.activeId = thread.dev || thread.preferredDev;
   if (S.loop.repo !== S.repo) {
     // Opened from search in another repo.
     S.repo = S.loop.repo;
@@ -1575,7 +1624,7 @@ function renderThreadTabs() {
   for (const t of S.threads) {
     const dev = S.agents.find((a) => a.id === t.dev);
     const live = inbox.busy(t.id);
-    bar.append(h('div', { class: `ttab ${t.id === S.thread ? 'on' : ''}`, title: `${t.title || 'Untitled thread'}\nDev: ${dev?.name || t.dev} · round ${t.round} · ${t.phase}\nRight-click to rename or delete`, onclick: () => selectThread(t.id), oncontextmenu: (e) => threadMenu(t, e) },
+    bar.append(h('div', { class: `ttab ${t.id === S.thread ? 'on' : ''}`, title: `${t.title || 'Untitled thread'}\nDev: ${dev?.name || t.dev || 'First message'} · round ${t.round} · ${t.phase}\nRight-click to rename or delete`, onclick: () => selectThread(t.id), oncontextmenu: (e) => threadMenu(t, e) },
       h('span', { class: 'cdot', style: { width: '7px', height: '7px', borderRadius: '50%', background: dev?.color || '#888' } }),
       h('span', { class: 'tt' }, t.title || 'Untitled thread'),
       t.round > 1 || t.phase !== 'implementing' ? h('span', { class: 'tr' }, `R${t.round}`) : null,
@@ -1699,7 +1748,7 @@ async function loadThreadList(offset = 0) {
     box.append(h('div', { class: `th-item ${t.id === S.thread ? 'on' : ''} ${t.archived ? 'archived' : ''}`, style: { '--c': repo?.color || '#6aa5ff' }, onclick: () => selectThread(t.id), oncontextmenu: (e) => threadMenu(t, e) },
       h('div', { class: 'th-title' }, all ? logoEl(repo, 'sm') : null, h('span', { class: 't' }, t.title || 'Untitled thread'),
         h('button', { class: 'ghost small th-del', title: 'Delete thread', onclick: (e) => { e.stopPropagation(); deleteThread(t); } }, icon('trash', 14))),
-      h('div', { class: 'th-meta' }, [all ? (repo?.name || 'All repos') : '', `dev ${dev?.name || t.dev}`, `round ${t.round}`, t.archived ? 'closed' : 'open',
+      h('div', { class: 'th-meta' }, [all ? (repo?.name || 'All repos') : '', t.dev && `dev ${dev?.name || t.dev}`, `round ${t.round}`, t.archived ? 'closed' : 'open',
         new Date(t.updatedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })].filter(Boolean).join(' · ')),
       t.snippet && !t.titleMatch ? snip : null));
   }
@@ -1836,7 +1885,17 @@ function wireUi() {
   $('#task-title').addEventListener('input', (e) => { S.pendingTitle = e.target.value; saveTitle(); });
   $('#modal').addEventListener('mousedown', (e) => { if (e.target.id === 'modal') $('#modal').close(); });
   $('#preview-toggle').checked = localStorage.getItem('aw.preview') === '1';
-  $('#preview-toggle').onchange = (e) => localStorage.setItem('aw.preview', e.target.checked ? '1' : '');
+  $('#preview-toggle').onchange = (e) => {
+    localStorage.setItem('aw.preview', e.target.checked ? '1' : '');
+    if (e.target.checked && S.loop.autoFeedback) updateLoop({ autoFeedback: false });
+  };
+  $('#custom-line').addEventListener('input', () => {
+    const key = S.loop?.phase === 'reviewing' && currentReview(S.loop)?.reviewId;
+    if (key && S.loop.autoFeedback && S.manualReview !== key) {
+      S.manualReview = key;
+      updateLoop({ manualReview: key });
+    }
+  });
   $('#custom-line').addEventListener('keydown', (e) => {
     if (S.loop && e.key === 'Enter' && !e.shiftKey && !e.isComposing && !e.repeat) { e.preventDefault(); guarded(S.loop.phase === 'reviewing' ? sendFeedback : requestReview); }
   });

@@ -12,6 +12,7 @@ import { loadConfig, saveConfig, resolveRepos, expandHome, CONFIG_PATH, CONFIG_D
 import { preview } from './preview.js';
 import { Changes } from './changes.js';
 import { currentReview } from '../public/review-text.js';
+import { nativeReply, terminalOutput } from './replies.js';
 import { Activity } from './activity.js';
 import { TerminalManager } from './pty.js';
 import { repoStatus, fileDiff, isInside } from './git.js';
@@ -24,8 +25,9 @@ import { pickFolders } from './picker.js';
 import { nameThread } from './naming.js';
 import { resumeCommand, paneSessionFile, scanCodexSessions, noteAgentUse, lastThreadFor } from './sessions.js';
 import { decodeTranscript, replaySizes } from './transcript.js';
-import { hibernate } from './hibernate.js';
-import { History, stripAnsi } from './history.js';
+import { hibernate, sleepKey } from './hibernate.js';
+import { chooseDeveloper, submittedPrompt, modelOptions, roleFlags } from './roles.js';
+import { History } from './history.js';
 import { newThread, buildReviewPrompts, buildFeedbackPrompt, reviewStatus } from './loop.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -77,7 +79,8 @@ function ctxFor(threadId) {
 function assignRoles(thread) {
   // Agents can be turned off in Settings; keep the thread's roles pointing at enabled ones.
   const ids = activeAgents(cfg).map((a) => a.id);
-  if (ids.length && !ids.includes(thread.dev)) thread.dev = ids[0];
+  if (!ids.includes(thread.preferredDev)) thread.preferredDev = ids[0];
+  if (thread.dev && !ids.includes(thread.dev)) thread.dev = ids[0];
   thread.reviewers = (thread.reviewers || []).filter((r) => ids.includes(r) && r !== thread.dev);
 }
 const wsOf = (req) => ctxFor(String(req.query.t || req.body?.t || ''));
@@ -97,6 +100,7 @@ function launchSpec(agent, ws, shellOnly = false, expected) {
   if (shellOnly || !agent) return spec;
   // Pick up the conversation this pane had before (after a restart or reopening a closed thread).
   spec.originalCommand = agent.command;
+  spec.flags = roleFlags(agent, !ws.thread.dev || agent.id === ws.thread.dev ? 'dev' : 'review');
   if (expected && cfg.resumeSessions === false) throw new Error('Session resume is disabled.');
   if (cfg.resumeSessions !== false) Object.assign(spec, resumeCommand(agent, tid, {
     threadId: ws.key, lastThread: lastThreadFor(agent.id), expected,
@@ -106,6 +110,7 @@ function launchSpec(agent, ws, shellOnly = false, expected) {
   if (kindOf(agent.command) === 'codex' && !splitCommand(agent.command).rest.trim() && cfg.codexInline !== false) {
     spec.command += ' --no-alt-screen';
   }
+  spec.command += spec.flags;
   if (kindOf(agent.command) === 'claude') {
     spec.env.AW_PANE_SESSION_FILE = paneSessionFile(tid);
     if (cfg.trackUsage !== false) {
@@ -134,38 +139,42 @@ function noteInput(id) {
   if (kind !== 'claude' && kind !== 'codex') noteAgentUse(id, key, agentId);
 }
 
-// ---- Auto-naming: once a thread has more than 2 messages, its dev agent names it (unless the user already did).
-const typedSince = new Set(); // panes with text typed since the last Enter
-function noteTyping(id, data) {
-  const visible = String(data).replace(/\x1b\[20[01]~/g, 'p').replace(/\x1b(\[[0-?]*[ -/]*[@-~]|O.|.)/g, '').replace(/[\x00-\x1f\x7f]/g, '');
-  if (visible) typedSince.add(id);
-  // Enter on an empty line (e.g. confirming a menu) does not count as a message.
-  if (data.includes('\r') && typedSince.delete(id)) countMessage(parseTermId(id).key);
+// The first submitted task owns the thread. Automated review pastes go
+// straight to the PTY and cannot claim a role or trigger another title.
+function noteTyping(term, data, waiting) {
+  if (term.hasTask || !term.command) return;
+  const { key, agentId } = parseTermId(term.id);
+  const t = threads.get(key);
+  if (!t || (t.dev && (t.dev !== agentId || t.messageCount || t.autoNameTried))) return;
+  const prompt = submittedPrompt(term, data, waiting);
+  if (!prompt) return;
+  if (!t.dev) {
+    chooseDeveloper(t, agentId, activeAgents(cfg).map((a) => a.id));
+    // Unused warm panes can now start with the correct review profile.
+    for (const a of activeAgents(cfg)) {
+      const other = terms.terms.get(t.id + '|' + a.id);
+      if (!other?.command || other === term || other.lastInput || other.resumed || other.exited ||
+          other.flags === roleFlags(a, 'review') || splitCommand(a.command).rest.trim() ||
+          activity.live.get(other.id)?.state === 'waiting') continue;
+      if (terms.kill(other.id, true)) {
+        stopped.add(other.id);
+        for (const c of clients) if (c.watching?.has(other.id)) c.send(JSON.stringify({ type: 'stopped', id: other.id }));
+      }
+    }
+  }
+  term.hasTask = true;
+  t.messageCount = 1;
+  const name = cfg.autoNameThreads !== false && !t.title && !t.autoNameTried;
+  if (name) t.autoNameTried = true;
+  persistLoop({ thread: t });
+  if (name) maybeAutoName(t, prompt).catch((e) => console.error('Thread title:', e.message));
 }
-function countMessage(threadId) {
-  const t = threads.get(threadId);
-  if (!t) return;
-  t.messageCount = (t.messageCount || 0) + 1;
-  threads.save(t, false);
-  maybeAutoName(t);
-}
-async function maybeAutoName(t) {
-  if (cfg.autoNameThreads === false || t.title || t.autoNameTried || (t.messageCount || 0) <= 2) return;
+async function maybeAutoName(t, context) {
   const dev = agentById(t.dev);
   if (!dev) return;
-  t.autoNameTried = true;
-  threads.save(t, false);
-  // Give the agent a moment to answer, so the transcript says what the work is about.
-  await new Promise((r) => setTimeout(r, Number(process.env.CROSSREVIEW_NAME_DELAY_MS ?? 15000)));
-  const parts = (t.history || []).map((e) => e.custom || '').filter(Boolean);
-  for (const a of cfg.agents) {
-    try { parts.push(stripAnsi(await terms.transcript(`${t.id}|${a.id}`, transcriptPath(t.id, a.id))).slice(0, 4000)); } catch {}
-  }
-  const context = parts.join('\n\n').trim();
-  if (!context) return;
   let title = '';
   try { title = await nameThread({ agent: dev, cwd: path.resolve(expandHome(t.root || cfg.workspaceRoot || '~')), context }); } catch {}
-  if (!title || !threads.get(t.id) || t.title) return; // deleted meanwhile, or the user named it
+  if (!title || !threads.get(t.id) || t.dev !== dev.id || t.title) return; // deleted meanwhile, or the user named it
   t.title = title;
   t.autoNamed = true;
   t.updatedAt = Date.now();
@@ -243,11 +252,15 @@ app.get('/api/state', wrap(async (req, res) => {
   });
 }));
 
+app.get('/api/model-options', wrap((req, res) => res.json(modelOptions(cfg.agents))));
+
 app.put('/api/config', wrap((req, res) => {
   const next = req.body;
   if (!next || !Array.isArray(next.agents) || !next.prompts) throw new Error('Config needs agents and prompts');
   const seen = new Set();
   for (const a of next.agents) {
+    roleFlags(a, 'dev');
+    roleFlags(a, 'review');
     if (!a.id || !/^[\w-]+$/.test(a.id)) throw new Error(`Agent "${a.name}" needs an id made of letters, digits, - or _`);
     if (seen.has(a.id)) throw new Error(`Two agents share the id "${a.id}"`);
     if (!String(a.command || '').trim()) throw new Error(`Agent "${a.name}" needs a command`);
@@ -465,6 +478,13 @@ app.get('/api/threads/:id', wrap((req, res) => res.json(ctxFor(req.params.id).th
 app.patch('/api/threads/:id', wrap((req, res) => {
   const ws = ctxFor(req.params.id);
   const t = ws.thread;
+  if (req.body.dev && !activeAgents(cfg).some((a) => a.id === req.body.dev)) throw new Error('Unknown developer');
+  if (req.body.reviewers) t.rolesEdited = true;
+  if (typeof req.body.autoFeedback === 'boolean') t.autoFeedback = req.body.autoFeedback;
+  if (req.body.manualReview && req.body.manualReview === currentReview(t)?.reviewId) pendingFeedback.delete(t.id);
+  if (req.body.autoFeedback === false || ['dev', 'reviewers', 'phase', 'round', 'archived'].some((k) => k in req.body)) {
+    pendingFeedback.delete(t.id);
+  }
   const reopen = t.phase === 'complete' && req.body.phase && req.body.phase !== 'complete';
   for (const k of ['title', 'dev', 'reviewers', 'repos', 'round', 'phase', 'archived']) if (k in req.body) t[k] = req.body[k];
   t.reviewers = (t.reviewers || []).filter((r) => r !== t.dev);
@@ -565,6 +585,68 @@ app.post('/api/paste', wrap((req, res) => {
 }));
 
 // ---- Review loop
+// An opt-in applies to one exact set of running panes. Never re-arm a
+// pending send from saved history after a restart or role change.
+const pendingFeedback = new Map();
+function unchanged(job) {
+  const { ws, request, target, input, sources } = job;
+  const t = ws.thread;
+  const live = (term) => terms.terms.get(term.id) === term && !term.exited && term.command;
+  return pendingFeedback.get(t.id) === job && threads.get(t.id) === t && t.autoFeedback &&
+    !t.archived && cfg.autoSubmit && cfg.prompts.feedback.includes('{{reviews}}') &&
+    t.phase === 'reviewing' && currentReview(t) === request && target.id === termId(ws, t.dev) &&
+    live(target) && !target.draft && target.edit === input &&
+    t.reviewers.length === sources.length && sources.every((s, i) => live(s) &&
+      s.id === termId(ws, t.reviewers[i]) && s.reviewId === request.reviewId);
+}
+
+async function tryAutomatic(job) {
+  const { ws, request, target, sources } = job;
+  const t = ws.thread;
+  const cancel = () => { if (pendingFeedback.get(t.id) === job) pendingFeedback.delete(t.id); };
+  if (!unchanged(job)) return cancel();
+  const idle = () => ['idle', 'ready'].includes(activity.live.get(target.id)?.state);
+  if (!idle()) return;
+  const replies = reviewReplies(ws);
+  for (const source of sources) {
+    const { agentId } = parseTermId(source.id);
+    const kind = kindOf(source.originalCommand);
+    if (source.draft || activity.live.get(source.id)?.state === 'waiting') return;
+    if (['claude', 'codex'].includes(kind) && cfg.resumeSessions !== false) {
+      // Only trust unmarked prose if this exact turn has finished. Avoid
+      // rereading long histories while an agent is still streaming.
+      if (!job.replies[agentId] && source.lastOutput !== job.checked[agentId] && await sleepKey(source, cfg)) {
+        job.checked[agentId] = source.lastOutput;
+        const answer = await nativeReply(source.id, kind, request.reviewId, true);
+        if (answer && unchanged(job)) {
+          job.replies[agentId] = answer;
+          const state = activity.live.get(source.id);
+          state.complete = answer;
+          state.key = request.reviewId;
+          state.reviewAt = request.at;
+          activity.set(source.id, 'reviewed');
+        }
+      }
+      if (job.replies[agentId]) replies[agentId] = job.replies[agentId];
+    }
+    if (!replies[agentId]?.trim()) return;
+  }
+  if (['claude', 'codex'].includes(kindOf(target.originalCommand)) && !await sleepKey(target, cfg)) return;
+  if (!unchanged(job) || !idle() || sources.some((s) => s.draft || activity.live.get(s.id)?.state !== 'reviewed')) return;
+  deliverFeedback(ws, { reviewId: request.reviewId, overrides: replies }, true);
+}
+
+function checkAutomatic() {
+  for (const job of pendingFeedback.values()) {
+    if (job.checking) continue;
+    job.checking = true;
+    tryAutomatic(job).catch((e) => {
+      if (pendingFeedback.get(job.ws.key) === job) pendingFeedback.delete(job.ws.key);
+      console.error('Automatic feedback paused:', e.message);
+    }).finally(() => { job.checking = false; });
+  }
+}
+
 function reviewReplies(ws) {
   const request = currentReview(ws.thread);
   const out = {};
@@ -577,26 +659,54 @@ function reviewReplies(ws) {
   return out;
 }
 
-app.get('/api/loop/reviews', wrap((req, res) => {
+app.get('/api/loop/reviews', wrap(async (req, res) => {
   const ws = wsOf(req);
   const st = currentReview(ws.thread)?.terminalOnly ? {} : reviewStatus(cfg, ws.thread);
   for (const [id, text] of Object.entries(reviewReplies(ws))) st[id] = { ready: true, text };
+  if (req.query.output === '1') {
+    const request = currentReview(ws.thread);
+    await Promise.all(ws.thread.reviewers.map(async (id) => {
+      const tid = termId(ws, id);
+      const term = terms.terms.get(tid);
+      if (!agentById(id) || term && !term.command) return;
+      const key = request?.to?.includes(id) ? request.reviewId : null;
+      const data = await terms.transcript(tid, transcriptPath(ws.key, id)).catch(() => '');
+      const offset = term?.reviewId === key && term?.reviewMark != null
+        ? Math.max(0, term.reviewMark - term.total + data.length) : 0;
+      const result = st[id] ||= {};
+      result.output = terminalOutput(data.slice(offset));
+      result.scoped = offset > 0;
+      const reply = await nativeReply(tid, kindOf(agentById(id).command), key);
+      if (reply) result.reply = reply;
+    }));
+  }
   res.json(st);
 }));
 
 app.post('/api/loop/review', wrap(async (req, res) => {
   const ws = wsOf(req);
   const loop = loopFor(ws);
-  const reviewers = (req.body.reviewers || loop.reviewers).filter((r) => r !== loop.dev);
+  if (!loop.dev) throw new Error('Send a message to an agent first.');
+  const reviewers = [...new Set(req.body.reviewers || loop.reviewers)].filter((r) => r !== loop.dev);
+  const dev = loop.dev, round = loop.round;
   if (!reviewers.length) throw new Error('Pick at least one reviewer');
   const custom = req.body.custom || '';
   const reviewId = /^[a-f0-9]{8}$/.test(req.body.reviewId) ? req.body.reviewId : randomUUID().slice(0, 8);
   const { prompts, fileCount } = await buildReviewPrompts(cfg, ws.repos, loop, {
     reviewers, custom, reviewId, agentCwd: (id) => agentCwd(agentById(id), ws),
   });
+  if (loop.dev !== dev || loop.round !== round || loop.archived || threads.get(loop.id) !== loop) {
+    throw new Error('Thread changed. Request the review again.');
+  }
   for (const id of reviewers) prompts[id] = req.body.overrides?.[id] || prompts[id];
   if (req.body.preview) return res.json({ prompts, fileCount, reviewId });
-  for (const id of reviewers) requireAgent(ws, id);
+  for (const id of reviewers) {
+    requireAgent(ws, id);
+    const agent = agentById(id);
+    if (terms.terms.get(termId(ws, id)).flags !== roleFlags(agent, 'review')) {
+      throw new Error(`Restart ${agent.name} to apply its review settings.`);
+    }
+  }
   const terminalOnly = !cfg.prompts.review.includes('{{review_file}}');
   const old = terminalOnly ? {} : reviewStatus(cfg, loop);
   for (const id of reviewers) {
@@ -605,36 +715,56 @@ app.post('/api/loop/review', wrap(async (req, res) => {
     if (st?.ready) fs.rmSync(st.path, { force: true });
     activity.beginReview(termId(ws, id), reviewId);
     terms.paste(termId(ws, id), prompts[id], cfg.autoSubmit);
+    const term = terms.terms.get(termId(ws, id));
+    term.reviewId = reviewId;
+    term.reviewMark = term.mark;
     noteInput(termId(ws, id));
   }
-  countMessage(ws.key);
+  pendingFeedback.delete(loop.id);
   loop.reviewers = reviewers;
   loop.phase = 'reviewing';
   loop.history.push({ round: loop.round, kind: 'review', reviewId, terminalOnly, to: reviewers, custom, at: Date.now(), files: fileCount });
+  const target = terms.terms.get(termId(ws, dev));
+  if (loop.autoFeedback && req.body.autoFeedback === true && cfg.autoSubmit && terminalOnly &&
+      !req.body.overrides && target?.command && !target.draft && !target.exited &&
+      cfg.prompts.feedback.includes('{{reviews}}') && reviewers.every((id) => prompts[id].includes(reviewId))) {
+    pendingFeedback.set(loop.id, {
+      ws, request: currentReview(loop), target, input: target.edit,
+      replies: Object.create(null), checked: Object.create(null),
+      sources: reviewers.map((id) => terms.terms.get(termId(ws, id))),
+    });
+  }
   persistLoop(ws);
-  res.json({ ok: true, prompts, fileCount });
+  res.json({ ok: true, prompts, fileCount, automatic: pendingFeedback.has(loop.id) });
 }));
 
-app.post('/api/loop/feedback', wrap(async (req, res) => {
-  const ws = wsOf(req);
+function deliverFeedback(ws, body, automatic = false) {
   const loop = loopFor(ws);
-  const reviewers = req.body.reviewers || loop.reviewers;
-  const overrides = { ...reviewReplies(ws), ...req.body.overrides };
-  const { prompt, used } = buildFeedbackPrompt(cfg, loop, { reviewers, custom: req.body.custom || '', overrides });
-  if (req.body.preview) return res.json({ prompt, used });
-  if (!used.length && !req.body.text) throw new Error('No review text yet. Select the reply in the reviewer pane and try again.');
-  const text = req.body.text ?? prompt;
+  if (body.reviewId && (loop.phase !== 'reviewing' || currentReview(loop)?.reviewId !== body.reviewId)) {
+    throw new Error('Review changed or already sent.');
+  }
+  const reviewers = body.reviewers || loop.reviewers;
+  const overrides = { ...reviewReplies(ws), ...body.overrides };
+  const { prompt, used } = buildFeedbackPrompt(cfg, loop, { reviewers, custom: body.custom || '', overrides });
+  if (body.preview) {
+    if (body.reviewId) pendingFeedback.delete(loop.id);
+    return { prompt, used };
+  }
+  if (!used.length && !body.text) throw new Error('No review text yet. Select the reply in the reviewer pane and try again.');
+  const text = body.text ?? prompt;
   if (!text.trim()) throw new Error('Review text is empty.');
   requireAgent(ws, loop.dev);
+  pendingFeedback.delete(loop.id);
   terms.paste(termId(ws, loop.dev), text, cfg.autoSubmit);
   noteInput(termId(ws, loop.dev));
-  countMessage(ws.key);
-  loop.history.push({ round: loop.round, kind: 'feedback', to: [loop.dev], from: used, custom: req.body.custom || '', at: Date.now() });
+  loop.history.push({ round: loop.round, kind: 'feedback', automatic, to: [loop.dev], from: used, custom: body.custom || '', at: Date.now() });
   loop.round += 1;
   loop.phase = 'fixing';
   persistLoop(ws);
-  res.json({ ok: true, prompt: text });
-}));
+  return { ok: true, prompt: text };
+}
+
+app.post('/api/loop/feedback', wrap((req, res) => res.json(deliverFeedback(wsOf(req), req.body))));
 
 // ---- Recurring commands and independent agent runs
 const scheduler = new Scheduler({
@@ -751,7 +881,7 @@ async function attach(ws, msg) {
   ws.pending.delete(msg.id);
   const asleep = !!ctx.thread.sleeping?.[agentId];
   const defer = stopped.has(msg.id) || ctx.thread.phase === 'complete' ||
-    (cfg.startOnDemand && agentId !== ctx.thread.dev && !asleep);
+    (cfg.startOnDemand && agentId !== (ctx.thread.dev || ctx.thread.preferredDev) && !asleep);
   if (!msg.start && defer && !terms.terms.has(msg.id)) {
     ws.send(JSON.stringify({ type: 'stopped', id: msg.id, history: !!snapshot?.data, asleep }));
     return;
@@ -827,11 +957,15 @@ wss.on('connection', (ws) => {
         ws.watching?.clear();
         ws.pending?.clear();
         break;
-      case 'input':
+      case 'input': {
+        const term = terms.terms.get(msg.id);
+        if (!term?.clients.has(ws) || term.exited || typeof msg.data !== 'string') break;
+        const waiting = activity.live.get(msg.id)?.state === 'waiting';
         terms.write(msg.id, msg.data);
         if (msg.data.includes('\r')) noteInput(msg.id);
-        noteTyping(msg.id, msg.data);
+        noteTyping(term, msg.data, waiting);
         break;
+      }
       case 'resize': terms.resize(msg.id, msg.cols, msg.rows); break;
     }
   });
@@ -878,6 +1012,7 @@ server.listen(PORT, HOST, () => {
   scheduler.start();
   activity.scheduleChanged(scheduler.data);
   setInterval(() => activity.tick(), 1000).unref();
+  setInterval(checkAutomatic, 2500).unref();
   setInterval(trimAgents, 5000).unref();
   setInterval(() => {
     try { scheduler.tick(); } catch (e) { console.error('Scheduler:', e.message); }

@@ -25,7 +25,10 @@ terminal sizes with new output so it can replay wrapped lines after switching th
 
 ## Keeping memory use down
 
-New threads start only the developer by default. Click **Start reviewers** when you need them.
+New threads start one agent by default. Start any other pane if you prefer. The first agent you message becomes the developer and names the thread.
+Set separate development and review defaults for Codex and Claude Code under **Settings → Models & thinking**.
+Click **Start reviewers** when you need them. To return completed reviews automatically, enable **Roles → Auto-send to dev** before requesting a review.
+For a manual handoff you can choose **Final reply** or **Full terminal output** in the feedback preview.
 In **Settings**, **Idle background agents** defaults to two and **Sleep after** to five minutes. Set the limit to
 zero for the lowest idle memory use. Low memory or **Mark complete** releases eligible agents sooner.
 Open a sleeping thread to resume it. Active work, permissions and conversations without reliable resume information

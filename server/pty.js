@@ -30,6 +30,7 @@ export class TerminalManager {
     if (!t.transcript || !t.dirty || t.writing) return;
     t.writing = true;
     const total = t.total;
+    const size = t.sizes.at(-1);
     const data = encodeTranscript(t);
     const file = t.transcript + '.' + t.proc.pid + '.tmp';
     try {
@@ -37,7 +38,7 @@ export class TerminalManager {
       await fs.promises.writeFile(file, data);
       if (this.terms.get(t.id) === t) {
         fs.renameSync(file, t.transcript);
-        if (total === t.total) t.dirty = false;
+        if (total === t.total && size === t.sizes.at(-1)) t.dirty = false;
         this.saved(t.id, false);
       } else await fs.promises.unlink(file);
     } catch { /* Retry dirty transcripts at the next checkpoint. */ }
@@ -81,7 +82,7 @@ export class TerminalManager {
     return this.start(id, getSpec());
   }
 
-  start(id, { command, cwd, cols = 100, rows = 30, name, transcript, env: extraEnv = {}, originalCommand, resumed, snapshot }) {
+  start(id, { command, cwd, cols = 100, rows = 30, name, transcript, env: extraEnv = {}, originalCommand, flags, resumed, snapshot }) {
     this.kill(id);
     let previous = '', sizes = [], boundary = '';
     if (transcript) {
@@ -101,7 +102,7 @@ export class TerminalManager {
     const args = terminalArgs(command ? agentLaunchScript(command, name || id) : '');
     const env = cleanEnv(extraEnv);
     const proc = pty.spawn(shell, args, { name: 'xterm-256color', cols, rows, cwd: dir, env });
-    const term = { id, proc, sizes, originalCommand, resumed, startedAt: Date.now(), scrollback: previous, get buffer() { return this.scrollback.slice(-SCROLLBACK_BYTES); }, pending: '', total: previous.length, transcript, dirty: false, mark: null, clients: new Set(), cols, rows, cwd: dir, command, exited: false, lastOutput: Date.now() };
+    const term = { id, proc, sizes, originalCommand, flags, resumed, startedAt: Date.now(), scrollback: previous, get buffer() { return this.scrollback.slice(-SCROLLBACK_BYTES); }, pending: '', total: previous.length, transcript, dirty: false, mark: null, clients: new Set(), cols, rows, cwd: dir, command, exited: false, lastOutput: Date.now() };
     recordSize(term);
     proc.onData((data) => {
       if (this.terms.get(id) !== term) return;
@@ -162,6 +163,7 @@ export class TerminalManager {
     if (t && !t.exited) {
       // Replies to terminal queries and focus reports aren't user edits.
       if (!/^(?:\x1b\[(?:[IO]|[?>]?[\d;]*[Rc])|\x1b\](?:10|11|12);rgb:[\da-f/]+(?:\x07|\x1b\\))+$/i.test(data)) {
+        t.edit = (t.edit || 0) + 1;
         t.lastInput = Date.now();
         t.draft = !/[\r\x03]$/.test(data);
         this.signal(id, 'input', data);
@@ -176,6 +178,7 @@ export class TerminalManager {
     if (!t || t.exited) return false;
     const clean = text.replace(/\r\n/g, '\n').replace(/\x1b\[20[01]~/g, '');
     this.drain(t);
+    const edit = t.edit = (t.edit || 0) + 1;
     t.mark = t.total;
     t.lastInput = Date.now();
     t.draft = true;
@@ -184,7 +187,7 @@ export class TerminalManager {
     if (submit) {
       // TUIs need a moment to absorb a large paste before Enter is treated as "send".
       const delay = Math.min(1500, 250 + clean.length / 20);
-      setTimeout(() => { if (this.terms.get(id) === t) this.write(id, '\r'); }, delay);
+      setTimeout(() => { if (this.terms.get(id) === t && t.edit === edit) this.write(id, '\r'); }, delay);
     }
     return true;
   }
@@ -197,6 +200,7 @@ export class TerminalManager {
     t.cols = cols;
     t.rows = rows;
     recordSize(t);
+    if (t.total) t.dirty = true;
   }
 
   kill(id, requireSave = false) {

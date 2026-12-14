@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { splitCommand } from './command.js';
-import { claudeRoots, readPaneSession } from './sessions.js';
+import { sessionFile, readPaneSession } from './sessions.js';
 import { kindOf } from './usage.js';
 
 // The UI's "Ready" state is an estimate. Silence alone cannot distinguish
@@ -24,16 +24,6 @@ export function finishedTurn(kind, tail, since) {
     }
   }
   return false;
-}
-
-async function sessionFile(kind, saved) {
-  if (kind === 'codex') return saved.codexFile;
-  for (const root of claudeRoots()) {
-    for (const dir of await fs.readdir(root).catch(() => [])) {
-      const file = path.join(root, dir, saved.claude + '.jsonl');
-      try { if ((await fs.stat(file)).isFile()) return file; } catch {}
-    }
-  }
 }
 
 // Return a durable resume key, or "unused" for a fresh, untouched interactive CLI.

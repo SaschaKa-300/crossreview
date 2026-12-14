@@ -454,3 +454,61 @@ test('read output joins wrapped rows with spaces while preserving hard line brea
     { isWrapped: i === 1, translateToString: (trim) => trim ? rows[i].trimEnd() : rows[i] } };
   assert.equal(linesOf(b), 'one  two\n\nthree');
 });
+
+test('first task picks the developer, preserving other reviewer choices', async () => {
+  const { chooseDeveloper, submittedPrompt } = await import('../server/roles.js');
+  const term = { command: 'codex' };
+  const t = freshLoop({ dev: 'claude', reviewers: ['codex', 'agy'] });
+  assert.equal(t.dev, null);
+  for (const data of ['\x1b[I', '\x1b[3;4R', '\r', '/model\r', 'old\x03\r']) {
+    assert.equal(submittedPrompt(term, data), undefined);
+  }
+  assert.equal(submittedPrompt(term, 'y\r', true), undefined);
+  assert.equal(submittedPrompt(term, '\x1b[200~check login\nand registration\x1b[201~'), undefined);
+  assert.equal(submittedPrompt(term, '\r'), 'check login\nand registration');
+  chooseDeveloper(t, 'codex', ['codex', 'claude', 'agy']);
+  assert.equal(t.dev, 'codex');
+  assert.deepEqual(t.reviewers, ['claude', 'agy']);
+});
+
+test('development and review settings use CLI-specific flags and reject command fragments', async () => {
+  const { roleFlags } = await import('../server/roles.js');
+  const profiles = { dev: { model: 'gpt-6.3-astra', effort: 'high' }, review: { model: 'gpt-6.2-sol', effort: 'medium' } };
+  const agent = { command: 'codex', profiles };
+  assert.equal(roleFlags(agent, 'dev'), ' --model gpt-6.3-astra -c model_reasoning_effort=high');
+  assert.equal(roleFlags(agent, 'review'), ' --model gpt-6.2-sol -c model_reasoning_effort=medium');
+  assert.equal(roleFlags({ command: 'claude', profiles: { review: { model: 'opus', effort: 'high' } } }, 'review'), ' --model opus --effort high');
+  assert.equal(roleFlags({ command: 'claude' }, 'dev'), '');
+  assert.throws(() => roleFlags({ command: 'codex -m old', profiles }, 'dev'));
+  profiles.dev.model = 'bad; echo foo';
+  assert.throws(() => roleFlags(agent, 'dev'));
+  profiles.review.effort = 'high & echo foo';
+  assert.throws(() => roleFlags(agent, 'review'));
+});
+
+test('recover only the matching final answer after tools, even across a terminal clear', async () => {
+  const { sessionReply, terminalOutput } = await import('../server/replies.js');
+  const key = 'abcd1234', prompt = 'Start with "Review ' + key + '"', answer = 'One.\n\nTwo.\n\nThree.';
+  const jsonl = (...rows) => rows.map((r) => JSON.stringify(r)).join('\n');
+  const event = (type, message) => ({ type: 'event_msg', payload: { type, message } });
+  const codex = jsonl(event('user_message', 'another task'), event('agent_message', 'old reply'),
+    event('user_message', prompt), { type: 'response_item', payload: { role: 'user', content: [{ type: 'input_text', text: prompt }] } },
+    event('agent_message', 'Checking'), { type: 'response_item', payload: { type: 'function_call_output', output: 'private' } },
+    event('agent_message', answer), { type: 'response_item', payload: { role: 'assistant', phase: 'final_answer', content: [{ type: 'output_text', text: answer }] } },
+    event('task_complete'), event('user_message', 'later'), event('agent_message', 'unrelated'));
+  const claude = jsonl({ type: 'user', message: { content: prompt } },
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'Checking' }, { type: 'tool_use' }] } },
+    { type: 'user', message: { content: [{ type: 'tool_result', content: 'tool output' }] } },
+    { type: 'assistant', isSidechain: true, message: { content: 'side' } },
+    { type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'hidden' }, { type: 'text', text: 'One.' }, { type: 'text', text: 'Two.\n\nThree.' }] } },
+    { type: 'user', message: { content: 'next' } }, { type: 'assistant', message: { content: 'later' } });
+  assert.equal(sessionReply(codex, key, true), answer);
+  assert.equal(sessionReply(claude, key, true), ''); // No end_turn.
+  const unfinished = jsonl(event('user_message', prompt), event('agent_message', 'Review ' + key + '\\nOne.'), event('task_complete'));
+  assert.equal(sessionReply(unfinished, key, true), '');
+  for (const log of [claude, codex]) {
+    assert.equal(sessionReply(log, key), answer);
+    assert.equal(sessionReply(log, '00001234'), '');
+  }
+  assert.equal(terminalOutput('\x1b[?1049htool output\r\n' + answer + '\x1b[2J\x1b[H\x1b[?1049l'), 'tool output\n' + answer);
+});

@@ -9,7 +9,7 @@ const sqlite = await import('node:sqlite').catch((err) => {
 });
 
 export const summary = (t) => ({
-  id: t.id, repo: t.repo, title: t.title, dev: t.dev, reviewers: t.reviewers, round: t.round, phase: t.phase,
+  id: t.id, repo: t.repo, title: t.title, dev: t.dev, preferredDev: t.preferredDev, reviewers: t.reviewers, round: t.round, phase: t.phase,
   archived: !!t.archived, createdAt: t.createdAt, updatedAt: t.updatedAt, historyCount: t.history?.length || 0,
 });
 

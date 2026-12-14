@@ -19,7 +19,7 @@ function headlessCommand(agent, outFile) {
   const { token: prog } = splitCommand(agent.command);
   switch (kindOf(agent.command)) {
     case 'claude': return `${prog} -p --model haiku ${v('AW_PROMPT')}`;
-    case 'codex': return `${prog} exec --skip-git-repo-check --output-last-message ${IS_WIN ? psQuote(outFile) : shQuote(outFile)} ${v('AW_PROMPT')}`;
+    case 'codex': return `${prog} exec --ephemeral --skip-git-repo-check --output-last-message ${IS_WIN ? psQuote(outFile) : shQuote(outFile)} ${v('AW_PROMPT')}`;
     case 'agy': return `${prog} -p ${v('AW_PROMPT')}`;
     case 'gemini': return `${prog} -p ${v('AW_PROMPT')}`;
     default:

@@ -44,6 +44,16 @@ export function claudeRoots() {
     .map((base) => path.join(base, 'projects'));
 }
 
+export async function sessionFile(kind, saved) {
+  if (kind === 'codex') return saved.codexFile;
+  for (const root of claudeRoots()) {
+    for (const dir of await fs.promises.readdir(root).catch(() => [])) {
+      const file = path.join(root, dir, saved.claude + '.jsonl');
+      try { if ((await fs.promises.stat(file)).isFile()) return file; } catch {}
+    }
+  }
+}
+
 function claudeSessionExists(id) {
   for (const root of claudeRoots()) {
     try {

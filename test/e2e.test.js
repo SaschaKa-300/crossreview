@@ -88,7 +88,7 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     assert.ok(doctor.agents[0].found, JSON.stringify(doctor.agents[0]));
     assert.ok(doctor.agents[0].program.includes('CLI tools ü'));
     const thread = await api('POST', '/api/threads', { repo: r.path });
-    assert.equal(thread.dev, 'fake');
+    assert.equal(thread.dev, null);
     const id = `${thread.id}|fake`;
     sock = new WebSocket(`ws://127.0.0.1:${port}/ws`, { origin: base });
     let out = '';
@@ -97,7 +97,7 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     sock.send(JSON.stringify({ type: 'attach', id, cols: 100, rows: 30 }));
     await until(() => out.includes('FAKE READY'), 30000, `agent start (output: ${JSON.stringify(out.slice(-800))})`);
 
-    for (const msg of ['please fix the login bug', 'and add a test', 'thanks']) {
+    for (const msg of ['please fix the login bug']) {
       sock.send(JSON.stringify({ type: 'input', id, data: msg }));
       sock.send(JSON.stringify({ type: 'input', id, data: '\r' }));
       await until(() => out.includes(`you said: ${msg}`), 10000, `echo of "${msg}"`);
@@ -187,6 +187,31 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     assert.ok(!await ready());
     assert.equal((await api('GET', `/api/threads/${thread.id}`)).round, 2);
 
+    // Opt in for this thread. Disabling while pending must cancel the
+    // send, and an old preview must never deliver the same round twice.
+    const optIn = (autoFeedback) => api('PATCH', `/api/threads/${thread.id}`, { autoFeedback });
+    const automatic = async (cancel = false) => {
+      reviewOut = '';
+      const result = await api('POST', loop('review'), { reviewers: ['check'], autoFeedback: true });
+      assert.equal(result.automatic, true);
+      if (cancel) await optIn(false);
+      const reviewId = (await api('GET', `/api/threads/${thread.id}`)).history.at(-1).reviewId;
+      await until(() => reviewOut.includes('Last paragraph.'), 15000, 'reviewer finished');
+      sock.send(JSON.stringify({ type: 'review-ready', id: checker, reviewId, text: expected }));
+      return reviewId;
+    };
+    await until(async () => (await api('GET', '/api/inbox')).states[id] === 'ready', 15000, 'developer idle');
+    await optIn(true);
+    await automatic(true);
+    await sleep(3000);
+    assert.equal((await api('GET', `/api/threads/${thread.id}`)).round, 2);
+    await optIn(true);
+    const sent = await automatic();
+    await until(async () => (await api('GET', `/api/threads/${thread.id}`)).round === 3, 15000, 'automatic feedback');
+    const delivered = (await api('GET', `/api/threads/${thread.id}`)).history.at(-1);
+    assert.equal(delivered.automatic, true);
+    await assert.rejects(api('POST', loop('feedback'), { reviewId: sent, text: 'duplicate' }), /already sent/);
+
     // Stopped panes replay their transcript without spawning a new process.
     sock.send(JSON.stringify({ type: 'resize', id: checker, cols: 77, rows: 28 }));
     const historyUrl = `/api/terminal/output?t=${thread.id}&agent=check`;
@@ -230,7 +255,7 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     // An explicit plain shell must never receive review text as executable input.
     await api('POST', '/api/terminal/restart', { id, shellOnly: true });
     await assert.rejects(api('POST', `/api/loop/feedback?t=${thread.id}`, { text: 'comments' }), /Start Fake/);
-    assert.equal((await api('GET', `/api/threads/${thread.id}`)).round, 2);
+    assert.equal((await api('GET', `/api/threads/${thread.id}`)).round, 3);
   } finally {
     sock?.close();
     server.kill();
