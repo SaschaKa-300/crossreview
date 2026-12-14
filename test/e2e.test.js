@@ -226,6 +226,9 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     assert.deepEqual(recorded.sizes[0], [0, 120, 30]);
     assert.deepEqual(recorded.sizes.at(-1).slice(1), [77, 28]);
     assert.ok(recorded.data.includes('Last paragraph.'));
+    const manual = await api('GET', `/api/loop/reviews?t=${thread.id}&output=1&agent=check`);
+    assert.match(manual.check.output, /Last paragraph\./);
+    assert.equal(manual.check.scoped, false);
     sock.send(JSON.stringify({ type: 'attach', id: checker, cols: 120, rows: 30 }));
     await until(() => snapshot.includes('Last paragraph.'), 5000, 'read-only transcript');
     assert.ok(!(await api('GET', '/api/state')).terminals.some((term) => term.id === checker));

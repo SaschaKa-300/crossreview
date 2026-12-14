@@ -69,6 +69,11 @@ test('review and feedback prompts', async () => {
   assert.deepEqual(fb.used, ['Codex', 'Antigravity']);
   assert.match(fb.prompt, /### Review from Codex\n\n1\. a\.txt is wrong/);
   assert.match(fb.prompt, /### Review from Antigravity\n\nagy says fine/);
+  for (const feedback of ['', 'Address the findings.']) {
+    const custom = { ...cfg, prompts: { ...cfg.prompts, feedback } };
+    const { prompt } = buildFeedbackPrompt(custom, loop, { reviewers: ['agy'], overrides: { agy: 'One.\n\nTwo.' } });
+    assert.ok(prompt.includes('One.\n\nTwo.'));
+  }
   // review folder is excluded from git when workspace root is itself a repo
   assert.ok(!fs.existsSync(path.join(root, '.git')) || fs.readFileSync(path.join(root, '.git/info/exclude'), 'utf8').includes('.workbench/'));
 });
@@ -607,6 +612,36 @@ test('recover only the matching final answer after tools, even across a terminal
     assert.equal(sessionReply(log, '00001234'), '');
   }
   assert.equal(terminalOutput('\x1b[?1049htool output\r\n' + answer + '\x1b[2J\x1b[H\x1b[?1049l'), 'tool output\n' + answer);
+});
+
+test('Antigravity recovers only final prose for the requested review, even with no visible terminal', async () => {
+  const { agyReply, antigravityReply, terminalOutput } = await import('../server/replies.js');
+  const { markedReview } = await import('../public/review-text.js');
+  const cwd = path.join(home, 'Test repo');
+  const key = '8bad003a', answer = 'One.\n\nTwo.\n\nThree.';
+  const user = content => ({ type: 'USER_INPUT', content: '<USER_REQUEST>' + content + '</USER_REQUEST>' });
+  const reply = content => ({ type: 'PLANNER_RESPONSE', status: 'DONE', content, thinking: 'private' });
+  const data = [
+    user('Unrelated'), reply('Old'), { type: 'RUN_COMMAND', content: 'Review ' + key },
+    user('Start with "Review ' + key + '"'), reply('Let me check.'),
+    { ...reply('Calling tool'), tool_calls: [{}] }, { type: 'RUN_COMMAND', content: 'tool output' },
+    reply('One.'), reply('Two.\n\nThree.'), user('Next question'), reply('Wrong turn'),
+  ].map(row => JSON.stringify(row)).join('\n');
+  assert.equal(agyReply(data, key), answer);
+  assert.equal(agyReply(data, 'aaaaaaaa'), '');
+  assert.equal(agyReply(JSON.stringify(user('Other')) + '\n' + JSON.stringify(reply('Review ' + key)), key), '');
+  const raw = '\x1b[?1049h\x1b[HReview ' + key + '\x1b[2;1HOne.\r\n\r\nTwo.\r\n\r\nThree.\x1b[7;1HEnd review ' + key + '\x1b[HReady';
+  assert.equal(markedReview(terminalOutput(raw), key), answer);
+  const id = 'a7e02a31-4c3a-481e-bcb1-000000000001';
+  const dir = path.join(home, '.gemini', 'antigravity-cli');
+  const logs = path.join(dir, 'brain', id, '.system_generated', 'logs');
+  fs.mkdirSync(logs, { recursive: true });
+  fs.mkdirSync(path.join(dir, 'cache'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'cache', 'last_conversations.json'), JSON.stringify({ [cwd]: id }));
+  fs.writeFileSync(path.join(logs, 'transcript.jsonl'), data);
+  assert.equal(await antigravityReply(cwd, key, home), answer);
+  assert.equal(await antigravityReply(cwd, '00000000', home), '');
+  assert.equal(await antigravityReply(home, key, home), '');
 });
 
 test('repo pins keep their order and skip duplicates, removed repos and extra slots', async () => {

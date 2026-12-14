@@ -149,7 +149,9 @@ export function buildFeedbackPrompt(cfg, loop, { reviewers, custom, overrides = 
     used.push(name);
     blocks.push(`### Review from ${name}\n\n${text.trim()}`);
   }
-  const prompt = fill(cfg.prompts.feedback, {
+  // An empty or older custom template must not swallow both preview choices.
+  const template = cfg.prompts.feedback;
+  const prompt = fill(template.includes('{{reviews}}') ? template : template + '\n\n{{reviews}}', {
     round: loop.round,
     reviewers: used.join(', ') || 'none',
     custom: custom || '',

@@ -69,8 +69,9 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   - **Send reviews** sends all paragraphs of each final reply to the developer. The default prompt puts a unique
     marker on either side of the answer. If the markers are missing, check the editable preview. Choose
     **Full terminal output** to recover anything missed, or select specific text in the terminal before sending.
-    Crossreview can recover the final reply from the matching local Codex or Claude conversation when the screen redraws.
-    You can also use **Send reply to dev…** in a reviewer’s pane menu outside a review round.
+    If the screen clears, Crossreview can recover the reply from a local Codex, Claude or Antigravity transcript
+    containing the current review ID. **Send reply to dev…** in the pane menu also reads saved terminal output
+    outside a review round.
   - **Auto-send to dev** is off by default. Check it in **Roles** before requesting a review to send one combined
     reply per round in this thread. It waits for all reviewers and an idle developer. Uncheck it to cancel.
     A draft, a changed developer session, incomplete replies or opening the feedback preview leaves handoff manual.

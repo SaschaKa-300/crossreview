@@ -1162,7 +1162,8 @@ async function sendFeedback({ only, forcePreview = false } = {}) {
   try {
     const overrides = {};
     const choices = [];
-    const st = L.phase === 'reviewing' ? await api('GET', '/api/loop/reviews?output=1') : {};
+    const url = '/api/loop/reviews?output=1' + (only ? '&agent=' + encodeURIComponent(only) : '');
+    const st = await api('GET', url);
     if (S.thread !== L.id) return;
     for (const id of reviewers) {
       const pane = S.panes[id];
@@ -1172,8 +1173,9 @@ async function sendFeedback({ only, forcePreview = false } = {}) {
       const exact = terminalReview(id, key) || result.text;
       if (!exact && result.ready && !result.reply) continue; // Explicit review file.
       const screen = pane?.shellOnly ? '' : grabTerminalText(id);
-      const output = result.output || screen || result.reply || exact || '';
-      const reply = result.reply || exact || finalReply(result.scoped ? output : screen || output) || output;
+      const output = result.output || result.reply || exact || screen;
+      const reply = result.reply || exact || markedReview(output, key) ||
+        finalReply(result.scoped ? output : screen || output) || output;
       if (!exact) forcePreview = true;
       overrides[id] = reply;
       choices.push({ id, output, reply });
@@ -1181,10 +1183,14 @@ async function sendFeedback({ only, forcePreview = false } = {}) {
     const args = { custom, reviewers, overrides, reviewId: key || undefined };
     if (!forcePreview && !$('#preview-toggle').checked) return await doFeedback(args);
 
-    const draft = async () => api('POST', '/api/loop/feedback', { ...args, preview: true });
+    const draft = async () => {
+      const { prompt, used } = await api('POST', '/api/loop/feedback', { ...args, preview: true });
+      if (used.length && prompt.trim()) return prompt;
+      return reviewers.map(id => overrides[id]).filter(Boolean).join('\n\n');
+    };
     const initial = await draft();
     if (S.thread !== L.id) return;
-    const area = h('textarea', { rows: 22, value: initial.used.length ? initial.prompt : '', placeholder: 'Paste the reviewer’s reply here' });
+    const area = h('textarea', { rows: 22, value: initial, placeholder: 'Paste the reviewer’s reply here' });
     const body = [];
     const sources = [];
     let updating = false;
@@ -1197,8 +1203,8 @@ async function sendFeedback({ only, forcePreview = false } = {}) {
         updating = area.readOnly = true;
         for (const node of sources) node.disabled = true;
         try {
-          const next = await draft();
-          area.value = next.used.length ? next.prompt : '';
+          area.value = await draft();
+          area.scrollTop = 0;
         } catch (e) {
           overrides[id] = old;
           select.value = old === reply ? 'reply' : 'all';
@@ -1210,6 +1216,13 @@ async function sendFeedback({ only, forcePreview = false } = {}) {
       };
       sources.push(select);
       body.push(h('div', { class: 'review-source' }, agentName(id), select, !reply && 'No reply detected'));
+    }
+    if (!initial) {
+      const retry = h('button', { class: 'small', onclick: () => {
+        if (S.thread === L.id && !area.value.trim()) guarded(() => sendFeedback({ only, forcePreview: true }));
+      } }, icon('retry', 14), 'Check again');
+      area.oninput = () => retry.classList.toggle('hidden', !!area.value.trim());
+      body.at(-1)?.append(retry);
     }
     body.push(area);
     modal({

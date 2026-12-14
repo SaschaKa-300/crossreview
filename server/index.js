@@ -12,7 +12,7 @@ import { loadConfig, saveConfig, resolveRepos, expandHome, CONFIG_PATH, CONFIG_D
 import { createFile, readFileView, saveFile } from './files.js';
 import { Changes } from './changes.js';
 import { currentReview } from '../public/review-text.js';
-import { nativeReply, terminalOutput } from './replies.js';
+import { antigravityReply, nativeReply, terminalOutput } from './replies.js';
 import { Activity } from './activity.js';
 import { TerminalManager } from './pty.js';
 import { repoStatus, fileDiff, isInside } from './git.js';
@@ -660,22 +660,32 @@ function reviewReplies(ws) {
 
 app.get('/api/loop/reviews', wrap(async (req, res) => {
   const ws = wsOf(req);
-  const st = currentReview(ws.thread)?.terminalOnly ? {} : reviewStatus(cfg, ws.thread);
+  const st = ws.thread.phase !== 'reviewing' || currentReview(ws.thread)?.terminalOnly ? {} : reviewStatus(cfg, ws.thread);
   for (const [id, text] of Object.entries(reviewReplies(ws))) st[id] = { ready: true, text };
   if (req.query.output === '1') {
-    const request = currentReview(ws.thread);
-    await Promise.all(ws.thread.reviewers.map(async (id) => {
+    const request = ws.thread.phase === 'reviewing' ? currentReview(ws.thread) : null;
+    // The pane menu also works outside a round and for unassigned reviewers.
+    const ids = req.query.agent ? [req.query.agent] : ws.thread.reviewers;
+    await Promise.all(ids.map(async (id) => {
+      const agent = agentById(id);
+      if (!agent || id === ws.thread.dev) return;
       const tid = termId(ws, id);
       const term = terms.terms.get(tid);
-      if (!agentById(id) || term && !term.command) return;
+      if (term && !term.command) return;
       const key = request?.to?.includes(id) ? request.reviewId : null;
       const data = await terms.transcript(tid, transcriptPath(ws.key, id)).catch(() => '');
-      const offset = term?.reviewId === key && term?.reviewMark != null
+      const scoped = !!key && term?.reviewId === key && term.reviewMark != null;
+      const offset = scoped
         ? Math.max(0, term.reviewMark - term.total + data.length) : 0;
       const result = st[id] ||= {};
       result.output = terminalOutput(data.slice(offset));
-      result.scoped = offset > 0;
-      const reply = await nativeReply(tid, kindOf(agentById(id).command), key);
+      const live = activity.live.get(tid);
+      if (!result.output && key && live?.key === key) result.output = live.answer?.trim() || live.complete || '';
+      result.scoped = scoped;
+      const kind = kindOf(agent.command);
+      const reply = kind === 'agy'
+        ? await antigravityReply(term?.cwd || agentCwd(agent, ws), key)
+        : await nativeReply(tid, kind, key);
       if (reply) result.reply = reply;
     }));
   }
