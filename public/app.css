@@ -411,6 +411,31 @@ button, .pane { transition: border-color .14s, background-color .14s; }
 #inbox-count:not(:empty) { position: absolute; top: -4px; right: -4px; background: var(--accent); color: var(--bg); border-radius: 12px; font: 600 10px/16px var(--sans); min-width: 16px; }
 #jobs-head button { font-size: 11px; }
 #agent-summary.warn { color: var(--warn); }
+#attention { position: fixed; top: 62px; right: 14px; width: min(386px, 100vw - 28px); z-index: 24; }
+.attention-card {
+  --signal: var(--warn);
+  background: var(--bg2); border: 1px solid color-mix(in srgb, var(--signal) 65%, var(--line));
+  border-radius: 13px; overflow: hidden; box-shadow: 0 12px 36px #0004, 0 2px 6px #0002;
+}
+.attention-card:is([data-kind=failed], [data-kind=error], [data-kind=interrupted]) { --signal: var(--bad); }
+.attention-card[data-kind=reviewed] { --signal: var(--accent); }
+.attention-head {
+  display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 16px;
+  background: color-mix(in srgb, var(--signal) 13%, var(--bg2)); color: var(--signal); font-weight: 650;
+}
+.attention-head button.ghost { color: inherit; }
+.attention-open {
+  width: 100%; justify-content: space-between; padding: 14px 14px 16px 18px; text-align: left;
+  border: none; border-radius: 0; background: transparent; color: var(--muted);
+}
+.attention-open > span { display: grid; min-width: 0; gap: 4px; }
+.attention-open strong { font-size: 17px; color: var(--text); }
+.attention-open :is(strong, span span) { overflow: hidden; text-overflow: ellipsis; }
+.attention-open:hover .icon { color: var(--signal); }
+@media (prefers-reduced-motion: no-preference) {
+  .attention-card { animation: attention-in .18s ease-out; }
+  @keyframes attention-in { from { opacity: 0; transform: translateY(-10px); } }
+}
 #git-summary span:first-of-type, #btn-roles span { max-width: 20vw; text-overflow: ellipsis; overflow: hidden; }
 #jobs:not(.collapsed) #btn-jobs-toggle, #btn-roles[aria-expanded=true] { background: var(--bg3); color: var(--text); }
 #steps { gap: 0; padding: 3px 4px; font-size: 12px; }

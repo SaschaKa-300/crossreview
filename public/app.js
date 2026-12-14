@@ -88,7 +88,7 @@ const S = {
 const pins = repoPins({ $, h, S, logoEl, selectRepo });
 const schedules = schedulePanel({ h, api, modal, toast, state: S });
 const layout = workspace({ $, h, S, setActive, restartPane, stopPane, toast, readOutput, sendFrom: (id) => guarded(() => sendFeedback({ only: id, forcePreview: true })) });
-const inbox = attention({ $, h, S, api, modal, toast, selectThread, setActive, agentName, schedules, basename });
+const inbox = attention({ $, h, S, api, modal, toast, selectThread, setActive, agentName, schedules, basename, closeViewer });
 const termId = (agentId) => `${S.thread}|${agentId}`;
 const paneFor = (tid) => {
   const i = String(tid).lastIndexOf('|');
@@ -804,13 +804,14 @@ function openViewer(title, node, insertable) {
 }
 
 function closeViewer() {
-  if (!canLeaveViewer()) return;
+  if (!canLeaveViewer()) return false;
   editing = null;
   viewerPath = null;
   $('#viewer').classList.add('hidden');
   $('#viewer-body').firstElementChild?.dispose?.();
   $('#viewer-body').replaceChildren();
   $('#viewer-tools').replaceChildren();
+  return true;
 }
 
 function showFile(file, heading, edit = false) {
@@ -2132,6 +2133,7 @@ localizeKeys();
 {
   const st = await api('GET', '/api/state');
   S.repos = st.repos;
+  S.agents = st.agents; // The inbox can arrive before the first thread loads.
   for (const j of st.jobs || []) onJobMessage({ type: 'job', job: j, replay: true });
   if (S.repo !== '*' && !S.repos.some((r) => r.path === S.repo)) S.repo = '*';
 }

@@ -1,10 +1,14 @@
+import { icon } from './icons.js';
+
 const labels = { idle: 'Idle', working: 'Working', reviewing: 'Reviewing', ready: 'Ready', finished: 'Ready',
   reviewed: 'Review ready', error: 'Error', waiting: 'Waiting for input', failed: 'Schedule failed', interrupted: 'Schedule interrupted' };
 
-export function attention({ $, h, S, api, modal, toast, selectThread, setActive, agentName, schedules, basename }) {
+export function attention({ $, h, S, api, modal, toast, selectThread, setActive, agentName, schedules, basename, closeViewer }) {
   let states = {}, events = [], list;
   const notifications = new Map();
   const title = (e) => [e.agent && agentName(e.agent), labels[e.kind]].filter(Boolean).join(' · ');
+  const context = (e) => [e.repo === '*' ? 'All repos' : basename(e.repo), e.title || 'Untitled thread',
+    e.kind === 'reviewed' && 'Round ' + e.round].filter(Boolean).join(' · ');
   const relative = (at) => {
     const m = Math.floor((Date.now() - at) / 60000);
     return m < 1 ? 'now' : m < 60 ? m + 'm' : m < 1440 ? Math.floor(m / 60) + 'h' : Math.floor(m / 1440) + 'd';
@@ -15,6 +19,7 @@ export function attention({ $, h, S, api, modal, toast, selectThread, setActive,
       $('#modal').close();
       if (event.run) schedules.show({ run: event.run });
       else {
+        if (!$('#viewer').classList.contains('hidden') && !closeViewer()) return;
         await selectThread(event.thread);
         setActive(event.agent);
       }
@@ -22,9 +27,28 @@ export function attention({ $, h, S, api, modal, toast, selectThread, setActive,
     } catch (e) { toast(e.message, 'err'); }
   }
 
+  // Keep one persistent card, even when several agents ask at once.
+  function popup(pending) {
+    const root = $('#attention');
+    const [e] = pending;
+    if (!e) { root.replaceChildren(); return; }
+    const detail = context(e);
+    const count = pending.length;
+    const key = e.id + ':' + count;
+    if (root.firstElementChild?.dataset.key === key) return;
+    root.replaceChildren(h('div', { class: 'attention-card', 'data-kind': e.kind, 'data-key': key },
+      h('div', { class: 'attention-head' }, icon('bell', 18), 'Needs attention', h('span', { class: 'spacer' }),
+        count > 1 && h('button', { class: 'ghost small', onclick: show }, 'View all (' + count + ')'),
+        h('button', { class: 'ghost', title: 'Dismiss', 'aria-label': 'Dismiss notification',
+          onclick: () => read(e.id).catch(err => toast(err.message, 'err')) }, icon('close'))),
+      h('button', { class: 'attention-open', title: detail, onclick: () => jump(e) },
+        h('span', {}, h('strong', {}, title(e)), h('span', {}, detail)), icon('right', 20))));
+  }
+
   function render() {
     const pending = events.filter((e) => !e.read);
     const count = pending.length;
+    popup(pending);
     for (const [id, notification] of notifications) {
       if (!pending.some((e) => e.id === id)) { notification.close(); notifications.delete(id); }
     }
@@ -38,10 +62,9 @@ export function attention({ $, h, S, api, modal, toast, selectThread, setActive,
     if (!count) list.append(h('div', { class: 'empty' }, 'You’re all caught up'));
     if (count) list.append(h('button', { class: 'ghost small', onclick: () => read('all') }, 'Dismiss all'));
     for (const e of pending) {
-      const repo = e.repo === '*' ? 'All repos' : basename(e.repo);
       list.append(h('button', { class: 'ghost inbox-row unread', onclick: () => jump(e) },
         h('span', { class: 'state', 'data-state': e.kind }, title(e)),
-        h('span', { class: 'event-context' }, [repo, e.title || 'Untitled thread', e.kind === 'reviewed' && 'Round ' + e.round].filter(Boolean).join(' · ')),
+        h('span', { class: 'event-context' }, context(e)),
         h('time', { title: new Date(e.at).toLocaleString() }, relative(e.at))));
     }
   }
