@@ -867,8 +867,11 @@ function renderLoop() {
     h('span', { class: i < step || complete ? 'done' : i === step ? 'current' : '' }, i < step || complete ? icon('check', 13) : null, text)));
   $('#round-badge').replaceChildren(icon('retry', 14), `Round ${L.round}`);
   $('#btn-roles').replaceChildren(h('span', {}, reviewing || !L.dev ? 'Roles' : [agentName(L.dev), L.reviewers.map(agentName).join(' + ') || 'Choose reviewers'].join(' → ')), icon('down', 14));
-  $('#btn-review').classList.toggle('hidden', !L.dev || reviewing || complete);
-  $('.loop-row.prompt').classList.toggle('hidden', !L.dev && !complete);
+  // Revealing an extra row on first submit resizes the PTY. Some CLIs
+  // clear their scrollback on resize, so keep this row in the layout.
+  $('#btn-review').classList.toggle('hidden', reviewing || complete);
+  $('#btn-review').disabled = !L.dev;
+  $('#custom-line').disabled = !L.dev;
   updateReviewAction();
   $('#btn-feedback').classList.toggle('hidden', !reviewing);
   $('#btn-feedback').textContent = 'Send reviews to ' + agentName(L.dev);

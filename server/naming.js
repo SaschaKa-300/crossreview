@@ -6,11 +6,6 @@ import path from 'node:path';
 import { cleanEnv, defaultShell, jobArgs, agentLaunchScript, psQuote, shQuote, IS_WIN } from './env.js';
 import { kindOf } from './usage.js';
 
-/**
- * Ask the thread's dev agent, in a separate one-shot (headless) run, for a short thread title.
- * Runs outside the pane, so the conversation in the pane is not touched.
- */
-
 const v = (name) => (IS_WIN ? `$env:${name}` : `"$${name}"`);
 
 /** One-shot command per CLI. The prompt is passed in the AW_PROMPT env var to avoid quoting issues. */
@@ -20,7 +15,6 @@ function headlessCommand(agent, outFile) {
   switch (kindOf(agent.command)) {
     case 'claude': return `${prog} -p --model haiku ${v('AW_PROMPT')}`;
     case 'codex': return `${prog} exec --ephemeral --skip-git-repo-check --output-last-message ${IS_WIN ? psQuote(outFile) : shQuote(outFile)} ${v('AW_PROMPT')}`;
-    case 'agy': return `${prog} -p ${v('AW_PROMPT')}`;
     case 'gemini': return `${prog} -p ${v('AW_PROMPT')}`;
     default:
       if (/^(copilot|opencode)$/.test(programName(prog))) return programName(prog) === 'opencode' ? `${prog} run ${v('AW_PROMPT')}` : `${prog} -p ${v('AW_PROMPT')}`;
@@ -43,6 +37,13 @@ export function cleanTitle(raw) {
 }
 
 export function nameThread({ agent, cwd, context, timeoutMs = 120000 }) {
+  // Even a separate agy -p process can replace the workspace's most recent
+  // conversation. Keep naming entirely local, including for custom agy commands.
+  if (kindOf(agent.command) === 'agy') {
+    const first = context.split(/[\r\n]/).map((line) => line.trim()).find(Boolean) || '';
+    const words = first.replace(/^[#>*\s-]+/, '').split(/\s+/).slice(0, 8).join(' ');
+    return Promise.resolve(Array.from(words).slice(0, 64).join('').replace(/[\s.,:;!?]+$/, ''));
+  }
   const outFile = path.join(os.tmpdir(), `crossreview-title-${process.pid}-${Date.now()}.txt`);
   const oneShot = headlessCommand(agent, outFile);
   if (!oneShot) return Promise.resolve('');

@@ -16,8 +16,8 @@ import { kindOf } from './usage.js';
  *   new id and we follow it.
  * - Codex: the rollout file the codex process has open names its session; resume with
  *   `codex resume <id>`.
- * - Antigravity: no way to read its conversation id, so `agy --continue` is used only when this
- *   thread was the last one that used Antigravity (then "most recent" is this conversation).
+ * - Antigravity: the CLI tracks the latest conversation per workspace, not per pane.
+ *   Only the last thread that used it is eligible for `agy --continue`.
  */
 
 export const SESSIONS_DIR = path.join(CONFIG_DIR, 'sessions');
@@ -99,7 +99,7 @@ export function resumeCommand(agent, termId, { lastThread: lastAgyThread, thread
     return { command: agent.command, resumed: false };
   }
   // Any other CLI: if it has a "continue most recent conversation" flag, use it only when this
-  // thread was the last one that talked to that agent, so "most recent" is this thread's conversation.
+  // thread was the last one that talked to that agent. External runs can change the latest session.
   const cont = agent.continueArgs ?? (kind === 'agy' ? '--continue' : '');
   if (cont && saved.used && lastAgyThread && lastAgyThread === threadId) {
     return { command: `${agent.command} ${cont}`, resumed: true };

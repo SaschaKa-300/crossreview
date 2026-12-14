@@ -111,6 +111,17 @@ test('resume commands per agent', async () => {
   assert.equal(resumeCommand({ command: 'aider' }, 't1|aider', { threadId: 't1', lastThread: 't1' }).command, 'aider');
 });
 
+test('Antigravity names stay local, including Windows shims and explicit title commands', async () => {
+  const { nameThread } = await import('../server/naming.js');
+  for (const command of ['agy', 'agy.cmd', '"C:\\Program Files\\AGY.EXE" --model example', 'antigravity']) {
+    const agent = { command, get nameCommand() { assert.fail('must not launch a title command'); } };
+    const context = '\n  ## Fix the login bug.\r\nMore context for the agent';
+    assert.equal(await nameThread({ agent, context }), 'Fix the login bug');
+    assert.equal(await nameThread({ agent, context: 'one two three four five six seven eight nine' }), 'one two three four five six seven eight');
+    assert.equal(await nameThread({ agent, context: '🧪'.repeat(100) }), '🧪'.repeat(64));
+  }
+});
+
 test('thread titles from a headless run', async () => {
   const { cleanTitle, looksLikeError } = await import('../server/naming.js');
   assert.equal(cleanTitle('Title: "Add request logging middleware."'), 'Add request logging middleware');

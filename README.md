@@ -22,8 +22,9 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
 - **Pictures and files.** Click the paperclip in a pane, paste a screenshot (`⌘V` / `Ctrl+V`) or drop pictures and files onto an agent pane. They are
   saved under `~/.crossreview/attachments/` and their path goes to the agent, as a terminal does when you drop a file,
   so Claude Code and Codex attach them as images.
-- **Threads name themselves.** The first agent you send a message to becomes the developer and is asked once, in a separate one-shot
-  run, for a short title. A name you typed yourself is never replaced. Right-click a thread tab, or use the trash icon in the
+- **Threads name themselves.** The first agent you message becomes the developer. For Antigravity, Crossreview makes
+  a short title locally from the first line so naming never starts a second conversation. Other supported agents
+  generate a title in a separate run. A name you typed yourself is never replaced. Right-click a thread tab, or use the trash icon in the
   history, to delete a thread with its saved output and review files.
 - **Searchable thread history.** The Threads tab searches thread names, your custom prompt lines, review files and
   everything the agents printed. Closed threads stay there and reopen with their old output.
@@ -39,7 +40,9 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   conversation: Claude Code with `--resume <session id>` (the id is fixed when the pane starts and follows `/clear` or
   `/resume`), Codex with `codex resume <session id>` (from the open session file when available). On
   Windows, Crossreview looks for a unique new session in the pane's working directory. Ambiguous matches are skipped.
-  Antigravity has no readable conversation id, so `agy --continue` is used only for the thread that used it last.
+  Crossreview uses `agy --continue` only for the last thread that used Antigravity. This opens the workspace's
+  most recent conversation. If a different one opens, type [`/resume`](https://antigravity.google/docs/cli/commands/resume/)
+  in that pane and search for the original task.
 - **Plan limits left.** Pane footers show how much of the 5-hour and weekly limit is left for Claude Code (from its
   status line data, Pro/Max/Ultra plans, after its first reply) and Codex (from its session files). Antigravity does
   not expose its limits, so its pane omits the indicator.

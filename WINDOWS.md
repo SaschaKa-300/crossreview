@@ -25,7 +25,8 @@ terminal sizes with new output so it can replay wrapped lines after switching th
 
 ## Keeping memory use down
 
-New threads start one agent by default. Start any other pane if you prefer. The first agent you message becomes the developer and names the thread.
+New threads start one agent by default. Start any other pane if you prefer. The first agent you message becomes the developer.
+Crossreview names Antigravity threads locally from the first message. To return to an earlier Antigravity conversation, type [`/resume`](https://antigravity.google/docs/cli/commands/resume/) in that pane and search for the original prompt.
 Set separate development and review defaults for Codex and Claude Code under **Settings → Models & thinking**.
 Click **Start reviewers** when you need them. To return completed reviews automatically, enable **Roles → Auto-send to dev** before requesting a review.
 For a manual handoff you can choose **Final reply** or **Full terminal output** in the feedback preview.
