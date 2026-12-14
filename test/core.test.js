@@ -575,6 +575,62 @@ test('Antigravity history keeps full-screen replies and survives a redraw withou
   assert.equal(linesOf(term.buffer.active), 'Ready');
 });
 
+test('terminal replay reuses only measured grids and mounts before live writes', async (t) => {
+  const { bindTerminal } = await import('../public/terminal-view.js');
+  globalThis.document = { hidden: false };
+  globalThis.devicePixelRatio = 1.25;
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.devicePixelRatio;
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+  });
+  const body = { clientWidth: 701, clientHeight: 450, addEventListener() {},
+    getBoundingClientRect: () => ({ width: 701, height: 450 }) };
+  const size = { cols: 86, rows: 25 };
+  const make = (fontSize = 14) => {
+    const calls = [];
+    const term = {
+      cols: 80, rows: 24, options: { fontSize }, onScroll() {}, dispose() {},
+      buffer: { active: { type: 'normal', viewportY: 0, baseY: 0 }, onBufferChange() {} },
+      resize(cols, rows) { Object.assign(this, { cols, rows }); },
+      write(data, cb) { calls.push([data, this.cols]); this.flush = cb; },
+    };
+    const pane = {
+      term, calls, el: { classList: { contains: () => false } }, observer: { disconnect() {} },
+      mount() { if (!term.element) calls.push('mount'); term.element = {}; },
+      fit: { proposeDimensions: () => size, fit: () => term.resize(size.cols, size.rows) },
+    };
+    bindTerminal(pane, 'grid-test', body, {});
+    return pane;
+  };
+  const first = make();
+  assert.deepEqual(first.prepare(false), size);
+  assert.deepEqual(first.calls, ['mount']);
+  first.dispose();
+  const pane = make();
+  assert.deepEqual(pane.prepare(false), size);
+  pane.replay({ data: 'oldnew', sizes: [[0, 100, 25], [3, 86, 25]] });
+  pane.write('live');
+  assert.deepEqual(pane.calls, [['old', 100]]);
+  pane.term.flush();
+  pane.term.flush();
+  assert.deepEqual(pane.calls, [['old', 100], ['new', 86], 'mount', ['live', 86]]);
+  pane.dispose();
+  const pending = make(17);
+  assert.equal(pending.prepare(true), undefined);
+  pending.replay({ data: 'queued', sizes: [[0, 80, 24]] });
+  pending.dispose();
+  pending.term.flush();
+  assert.deepEqual(pending.calls, [['queued', 80]]);
+  const palette = make();
+  palette.replay({ data: '\x1b]11;#000000\x07', sizes: [[0, 86, 25]] });
+  assert.equal(palette.calls[0], 'mount');
+  palette.dispose();
+});
+
 test('terminal recovery waits for queued output, coalesces redraws and skips hidden panes', async (t) => {
   const { bindTerminal } = await import('../public/terminal-view.js');
   const frames = new Map(), writes = [], paints = [];

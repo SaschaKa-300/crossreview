@@ -1,6 +1,7 @@
 // Keep a small text anchor instead of retaining hidden xterm instances or
 // assuming a screen row number will still be valid after a width change.
 const positions = new Map();
+const grids = new Map();
 
 function anchor(term) {
   const b = term.buffer.active;
@@ -57,6 +58,7 @@ export function bindTerminal(p, id, body, jump, readOutput) {
   // shells must still be able to switch buffers.
   if (agy) preserveHistory(term, () => historyOnly, () => !p.shellOnly);
   const update = () => {
+    if (p.replaying) return;
     const b = term.buffer.active;
     const hidden = b.type !== 'normal' || b.viewportY === b.baseY;
     if (jump.hidden !== hidden) jump.hidden = hidden;
@@ -110,6 +112,28 @@ export function bindTerminal(p, id, body, jump, readOutput) {
   }, true);
 
   const hasLayout = () => !document.hidden && body.clientWidth && body.clientHeight;
+  // A grid from an identical pane lets us replay before opening xterm's DOM
+  // renderer. Keep only dimensions, never another thread's terminal or text.
+  let measured = false;
+  p.prepare = (deferred) => {
+    if (!hasLayout() || p.el.classList.contains('folded')) return;
+    const { width, height } = body.getBoundingClientRect();
+    const key = [width, height, term.options.fontFamily, term.options.fontSize, devicePixelRatio].join('/');
+    const grid = grids.get(key);
+    if (!term.element && grid) {
+      term.resize(grid.cols, grid.rows);
+      measured = true;
+      return grid;
+    }
+    if (!term.element && deferred) return;
+    p.mount();
+    fit.fit();
+    measured = true;
+    const size = { cols: term.cols, rows: term.rows };
+    if (grids.size >= 24) grids.delete(grids.keys().next().value);
+    grids.set(key, size);
+    return size;
+  };
   const measure = fit.fit.bind(fit);
   fit.fit = () => {
     if (p.replaying || !hasLayout()) return;
@@ -193,12 +217,15 @@ export function bindTerminal(p, id, body, jump, readOutput) {
       });
       return;
     }
+    if (!measured && !msg.sizes?.length && msg.data) p.prepare(false);
     const token = ++generation;
     historyOnly = msg.type === 'snapshot' || !!msg.exited;
     pending = [];
     p.replaying = true;
     const cols = term.cols, rows = term.rows;
-    term.reset();
+    if (token > 1) term.reset();
+    // OSC palette changes require xterm's theme service during parsing.
+    if (!term.element && /(?:\x1b\]|\x9d)(?:4|10|11|12|104|110|111|112)(?:;|\x07|\x1b|\x9c)/.test(msg.data)) p.mount();
     term.options.disableStdin = true;
     p.marker = null;
     const changes = [...(msg.sizes || [])];
@@ -218,6 +245,7 @@ export function bindTerminal(p, id, body, jump, readOutput) {
         term.write(msg.data.slice(start, offset), next);
         return;
       }
+      p.mount();
       const target = hasLayout() && fit.proposeDimensions();
       term.resize(target?.cols || cols, target?.rows || rows);
       p.replaying = false;

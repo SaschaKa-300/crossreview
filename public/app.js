@@ -313,7 +313,6 @@ function buildPanes() {
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.loadAddon(new WebLinksAddon());
-    term.open(body);
     if (!IS_MAC) {
       // Windows/Linux habits: Ctrl+C copies when text is selected (else it interrupts), Ctrl+V and
       // Ctrl+Shift+V paste, Ctrl+Shift+C copies.
@@ -338,8 +337,15 @@ function buildPanes() {
     const id = termId(agent.id);
     term.onData((data) => { if (!pane.replaying && !pane.stopped) send({ type: 'input', id, data }); });
     term.onResize((size) => { if (pane.attached && !pane.replaying) pane.resize(size); });
-    term.textarea?.addEventListener('focus', () => setActive(agent.id, false));
     const pane = { term, fit, el, notice, agent, marker: null };
+    pane.mount = () => {
+      if (term.element || pane.disposed) return;
+      term.open(body);
+      // xterm 6 starts the scrollbar at height zero when opened after writes.
+      // Sync it before restoring a saved scroll position on the next frame.
+      if (term.buffer.active.baseY) term._core?._viewport?.queueSync?.();
+      term.textarea.addEventListener('focus', () => setActive(agent.id, false));
+    };
     S.panes[agent.id] = pane;
     pane.resize = ({ cols, rows }) => send({ type: 'resize', id, cols, rows });
     const jump = h('button', { class: 'jump-latest', title: 'Jump to latest (Shift+End)', 'aria-label': 'Jump to latest', hidden: true }, icon('down', 16));
@@ -348,7 +354,7 @@ function buildPanes() {
 
     pane.observer = new ResizeObserver(debounce(() => {
       reportVisible();
-      pane.repaint();
+      if (term.element) pane.repaint();
     }, 60));
     pane.observer.observe(body);
 
@@ -392,10 +398,15 @@ const reportVisible = debounce(() => {
 function attachPane(id, start = false) {
   const p = S.panes[id];
   if (!p) return;
-  if (p.el.clientWidth) { try { p.fit.fit(); } catch {} }
+  if (start) {
+    p.el.classList.remove('missing');
+    p.notice.classList.add('hidden');
+  }
+  const deferred = !start && (S.loop?.phase === 'complete' || (S.config?.startOnDemand &&
+    id !== (S.loop?.dev || S.loop?.preferredDev) && !S.loop?.sleeping?.[id]));
+  const size = p.prepare(deferred);
   p.attached = true;
-  const visible = p.el.clientWidth && !p.el.classList.contains('folded');
-  send({ type: 'attach', start, id: termId(id), ...(visible && { cols: p.term.cols, rows: p.term.rows }) });
+  send({ type: 'attach', start, id: termId(id), ...size });
 }
 
 function stopPane(id) {
@@ -410,6 +421,7 @@ async function restartPane(id, shellOnly = false) {
   try {
     await api('POST', '/api/terminal/restart', { id: termId(id), shellOnly, cols: p.term.cols, rows: p.term.rows });
   } catch (e) { return toast(e.message, 'err'); }
+  p.mount();
   p.term.focus();
 }
 
@@ -424,6 +436,7 @@ function setActive(id, focus = true) {
   $('#path-target').style.setProperty('--target-color', agent.color);
   if (focus) {
     S.panes[id].el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (!S.panes[id].stopped) S.panes[id].mount();
     S.panes[id].term.focus();
   }
 }
