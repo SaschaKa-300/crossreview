@@ -1,0 +1,101 @@
+import fs from 'node:fs/promises';
+import { isUtf8 } from 'node:buffer';
+import { createHash, randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { isInside } from './git.js';
+import { preview } from './preview.js';
+
+const limit = 2 * 1024 * 1024;
+const saving = new Set();
+const revision = (data) => createHash('sha256').update(data).digest('hex');
+
+// Resolve parent junctions/symlinks before writing. Never replace a symlink
+// with an ordinary file or write through one to a different workspace.
+async function checkedPath(input, roots) {
+  if (typeof input !== 'string' || !path.isAbsolute(input)) throw new Error('Expected an absolute workspace path');
+  const target = path.resolve(input);
+  for (const root of roots) {
+    if (!isInside(root, target)) continue;
+    const base = await fs.realpath(root).catch(() => null);
+    if (!base) continue;
+    const actual = await fs.realpath(target);
+    if (isInside(base, actual)) return actual;
+  }
+  throw new Error('Path outside workspace');
+}
+
+function info(file, bytes, size, render, editable) {
+  const binary = bytes.includes(0);
+  const truncated = size > limit;
+  const content = binary ? '' : bytes.toString('utf8').replace(/^\uFEFF/, '');
+  const result = { path: file, size, binary, truncated, content };
+  if (!binary && !truncated && isUtf8(bytes)) {
+    if (editable) result.revision = revision(bytes);
+    if (render) {
+      try { result.preview = preview(file, content); } catch { /* Show the source. */ }
+    }
+  }
+  return result;
+}
+
+export async function readFileView(file, roots, render) {
+  const actual = await checkedPath(file, roots);
+  const stat = await fs.stat(actual);
+  if (!stat.isFile()) throw new Error('Expected a regular file');
+  const fd = await fs.open(actual, 'r');
+  try {
+    const data = Buffer.alloc(Math.min(limit, stat.size));
+    const { bytesRead } = await fd.read(data, 0, data.length, 0);
+    const editable = bytesRead === stat.size && !(await fs.lstat(file)).isSymbolicLink();
+    return info(file, data.subarray(0, bytesRead), stat.size, render, editable);
+  } finally { await fd.close(); }
+}
+
+export async function createFile({ directory, name }, roots) {
+  if (typeof name !== 'string' || !name.trim() || /[/\\\x00-\x1f]/.test(name) || name === '.' || name === '..' ||
+      (process.platform === 'win32' && (/[<>:"|?*]|[. ]$/.test(name) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)))) {
+    throw new Error('Enter a file name without a folder path.');
+  }
+  const parent = await checkedPath(directory, roots);
+  try {
+    await fs.writeFile(path.join(parent, name), '', { flag: 'wx' });
+  } catch (e) {
+    if (e.code === 'EEXIST') throw new Error('That name is already in use.');
+    throw e;
+  }
+  return info(path.join(directory, name), Buffer.alloc(0), 0, true, true);
+}
+
+export async function saveFile({ path: file, content, revision: expected }, roots) {
+  if (typeof content !== 'string' || content.includes('\0') || !expected) throw new Error('Expected a text file and its revision.');
+  const actual = await checkedPath(file, roots);
+  const stat = await fs.lstat(file);
+  if (!stat.isFile() || stat.size > limit) throw new Error('Only regular text files up to 2 MB can be edited.');
+  if (saving.has(actual)) throw new Error('Another save is in progress.');
+  saving.add(actual);
+  const temp = path.join(path.dirname(actual), '.crossreview-' + randomUUID() + '.tmp');
+  let created = false;
+  try {
+    await fs.access(actual, fs.constants.W_OK);
+    const prior = await fs.readFile(actual);
+    const conflict = 'File changed on disk. Your edits are still here. Copy them before reopening the file.';
+    if (revision(prior) !== expected) throw new Error(conflict);
+    if (prior.includes(0) || !isUtf8(prior)) throw new Error('Only UTF-8 text files can be edited.');
+    const old = prior.toString('utf8');
+    const bom = old.startsWith('\uFEFF') ? '\uFEFF' : '';
+    const eol = old.match(/\r\n|\n|\r/)?.[0] || (process.platform === 'win32' ? '\r\n' : '\n');
+    const data = Buffer.from(bom + content.replace(/\r\n?|\n/g, eol));
+    if (data.length > limit) throw new Error('File is larger than 2 MB.');
+    const handle = await fs.open(temp, 'wx', stat.mode & 0o777);
+    created = true;
+    try { await handle.writeFile(data); } finally { await handle.close(); }
+    const latest = await fs.lstat(actual);
+    if (latest.ino !== stat.ino || latest.size !== stat.size || latest.mtimeMs !== stat.mtimeMs) throw new Error(conflict);
+    await fs.rename(temp, actual);
+    created = false;
+    return info(file, data, data.length, true, true);
+  } finally {
+    saving.delete(actual);
+    if (created) await fs.unlink(temp).catch(() => {});
+  }
+}

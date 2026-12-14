@@ -108,15 +108,15 @@
     <div id="jobs-list"></div>
   </footer>
 
-  <div id="viewer" class="hidden">
+  <div id="viewer" class="hidden" tabindex="-1">
     <div class="viewer-head">
       <span id="viewer-title"></span>
       <div class="spacer"></div>
-      <button class="ghost small hidden" id="viewer-toggle">Source</button>
+      <div id="viewer-tools"></div>
       <button class="ghost small" id="viewer-insert" title="Insert path into active agent">Insert path</button>
       <button class="ghost small" id="viewer-close" title="Close (Esc)" data-icon="close"></button>
     </div>
-    <div id="viewer-body"></div>
+    <div id="viewer-body" tabindex="0"></div>
   </div>
 
   <dialog id="modal" aria-labelledby="modal-heading"><div class="modal-card"></div></dialog>

@@ -17,6 +17,12 @@ Crossreview and its agents. Double-clicking the start file again while it's runn
 The zip has its own Node.js, so you don't need to install Node, npm or any build tools. Nothing is installed in
 Windows. Your settings live in `%USERPROFILE%\.crossreview`, so a newer zip keeps them.
 
+## Quick edits
+
+Alt-click a file or use its eye button, then choose **Edit**. You can also right-click a file and choose **Edit file**.
+Use **+** on a folder to create a file and start typing. **Ctrl+A** selects the file text without line numbers.
+Press **Ctrl+S** to save. Windows line endings are preserved.
+
 ## Reading long replies
 
 Use the wheel over the terminal or `Shift+Page Up` and `Shift+Page Down`. Click the down arrow or press

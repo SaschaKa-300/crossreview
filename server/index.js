@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { loadConfig, saveConfig, resolveRepos, expandHome, CONFIG_PATH, CONFIG_DIR, DEFAULT_PROMPTS, AGENT_PRESETS, activeAgents } from './config.js';
-import { preview } from './preview.js';
+import { createFile, readFileView, saveFile } from './files.js';
 import { Changes } from './changes.js';
 import { currentReview } from '../public/review-text.js';
 import { nativeReply, terminalOutput } from './replies.js';
@@ -408,21 +408,13 @@ app.post('/api/reveal', wrap(async (req, res) => {
 }));
 
 app.get('/api/file', wrap(async (req, res) => {
-  const p = path.resolve(String(req.query.path || ''));
-  if (!isAllowed(p)) throw new Error('Path outside workspace');
-  const st = await fs.promises.stat(p);
-  const LIMIT = 2 * 1024 * 1024;
-  const fd = await fs.promises.open(p, 'r');
-  const buf = Buffer.alloc(Math.min(st.size, LIMIT));
-  await fd.read(buf, 0, buf.length, 0);
-  await fd.close();
-  const binary = buf.subarray(0, 8000).includes(0);
-  const content = binary ? '' : buf.toString('utf8');
-  const result = { path: p, size: st.size, truncated: st.size > LIMIT, binary, content };
-  if (req.query.preview === '1' && !binary && !result.truncated) {
-    try { result.preview = preview(p, content); } catch { /* Fall back to the source view. */ }
-  }
-  res.json(result);
+  res.json(await readFileView(req.query.path, allowedRoots(), req.query.preview === '1'));
+}));
+app.post('/api/file', wrap(async (req, res) => {
+  res.status(201).json(await createFile(req.body, allowedRoots()));
+}));
+app.put('/api/file', wrap(async (req, res) => {
+  res.json(await saveFile(req.body, allowedRoots()));
 }));
 
 // ---- Git

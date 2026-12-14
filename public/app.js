@@ -2,6 +2,7 @@ import { bindTerminal, linesOf } from './terminal-view.js';
 import { currentReview, markedReview, finalReply } from './review-text.js';
 import DOMPurify from '/vendor/dompurify/purify.es.mjs';
 import { workspace } from './layout.js';
+import { sourceView } from './source.js';
 import { repoPins } from './repo-pins.js';
 import { palette } from './palette.js';
 import { attention } from './attention.js';
@@ -495,11 +496,9 @@ async function readOutput(id) {
   const b = p.term.buffer;
   const text = [linesOf(b.normal), b.active.type === 'alternate' ? linesOf(b.active) : ''].filter(Boolean).join('\n\n');
   const node = h('div', { class: 'output-reader' }, text);
-  openViewer(agentName(id), node);
+  if (!openViewer(agentName(id), node)) return;
   const body = $('#viewer-body');
   body.scrollTop = body.scrollHeight;
-  body.tabIndex = 0;
-  body.focus();
   if (b.active.type === 'normal' && b.normal.baseY) return;
   // A full-screen app can discard every row as it scrolls. Reconstruct the
   // retained PTY stream only when requested, without touching the live CLI.
@@ -533,25 +532,60 @@ async function readOutput(id) {
 const expanded = new Set(JSON.parse(localStorage.getItem('aw.expanded') || '[]'));
 const saveExpanded = debounce(() => localStorage.setItem('aw.expanded', JSON.stringify([...expanded])), 300);
 
-function fileMenu(event, path) {
+function newFile(directory, refresh) {
+  if (editing?.saving) return;
+  const name = h('input', { placeholder: 'File name', 'aria-label': 'File name', autocomplete: 'off' });
+  name.spellcheck = false;
+  const close = modal({
+    title: 'New file',
+    body: [field(tilde(directory), name)],
+    actions: [{ label: 'Cancel' }, { label: 'Create', class: 'primary', onClick: async () => {
+      if (!canLeaveViewer()) return false;
+      const file = await api('POST', '/api/file', { directory, name: name.value.trim() });
+      close();
+      expanded.add(directory);
+      saveExpanded();
+      refresh();
+      watchChanges(true);
+      editing = null;
+      showFile(file, null, true);
+      return false;
+    } }],
+  });
+  name.onkeydown = (e) => {
+    if (e.key === 'Enter' && !e.isComposing && !e.repeat && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      $('#modal .primary').click();
+    }
+  };
+}
+
+function fileMenu(event, path, { create, edit = true } = {}) {
   event.preventDefault();
   const label = S.windows ? 'Reveal in Explorer' : S.platform === 'darwin' ? 'Reveal in Finder' : 'Reveal in File Manager';
-  layout.popup(event, [[label, async () => {
-    try { await api('POST', '/api/reveal', { path }); }
-    catch (e) { toast(e.message, 'err'); }
-  }]]);
+  layout.popup(event, [
+    create ? ['New file…', create] : edit && ['Edit file', () => viewFile(path, null, true)],
+    [label, async () => {
+      try { await api('POST', '/api/reveal', { path }); }
+      catch (e) { toast(e.message, 'err'); }
+    }],
+  ]);
 }
 
 function fileNode(entry, depth, { root = false, branch = '' } = {}) {
   const wrap = h('div', { class: 'tnode', 'data-path': entry.path, 'data-name': entry.name.toLowerCase() });
   const st = S.changeIndex.get(entry.path);
+  const create = entry.dir && (() => newFile(entry.path, () => {
+    $('.twisty', row).replaceChildren(icon('down', 13));
+    load();
+  }));
   const row = h('div', {
     class: `node ${root ? 'root' : ''}`,
     style: { paddingLeft: `${4 + depth * 12}px` },
     draggable: true,
     title: entry.path,
     'data-branch': branch,
-    oncontextmenu: (e) => fileMenu(e, entry.path),
+    oncontextmenu: (e) => fileMenu(e, entry.path, { create }),
     ondragstart: (e) => { e.dataTransfer.setData('text/x-aw-path', entry.path); e.dataTransfer.setData('text/plain', entry.path); },
   },
   h('span', { class: 'twisty' }, entry.dir && icon(expanded.has(entry.path) ? 'down' : 'right', 13)),
@@ -559,6 +593,8 @@ function fileNode(entry, depth, { root = false, branch = '' } = {}) {
   h('span', { class: `name ${st ? 'st-' + st : ''}` }, entry.name),
   h('span', { class: 'acts' },
     h('button', { title: 'Insert path into active agent', onclick: (e) => { e.stopPropagation(); insertPath(S.activeId, entry.path); } }, icon('insert', 14)),
+    entry.dir && h('button', { title: 'New file…', 'aria-label': 'New file in ' + entry.name,
+      onclick: (e) => { e.stopPropagation(); create(); } }, icon('plus', 14)),
     !entry.dir && h('button', { title: 'View file', onclick: (e) => { e.stopPropagation(); viewFile(entry.path); } }, icon('eye', 14)),
   ));
   const kids = h('div', { class: 'kids' });
@@ -694,7 +730,7 @@ function renderChanges() {
           rows.append(h('div', {
             class: 'file-row', title: `${f.path}\nClick: view diff · Alt-click: insert path · drag onto an agent`, draggable: true,
             ondragstart: (e) => { e.dataTransfer.setData('text/x-aw-path', abs); e.dataTransfer.setData('text/plain', abs); },
-            oncontextmenu: (e) => fileMenu(e, abs),
+            oncontextmenu: (e) => fileMenu(e, abs, { edit: f.status !== 'D' }),
             onclick: (e) => (e.altKey ? insertPath(S.activeId, abs) : viewDiff(r, f)),
           },
           h('span', { class: `st st-${f.status}` }, f.status === '?' ? 'U' : f.status),
@@ -732,32 +768,137 @@ function renderChanges() {
 }
 
 // ---------------------------------------------------------------- viewer
-let viewerPath = null;
+let viewerPath = null, editing = null;
+
+function canLeaveViewer() {
+  if (editing?.saving) return false;
+  return !editing?.dirty || window.confirm(`Discard unsaved changes to ${basename(viewerPath)}?`);
+}
+
+function showContent(node) {
+  const body = $('#viewer-body');
+  body.firstElementChild?.dispose?.();
+  if (node.tagName === 'IFRAME') {
+    // The sandbox owns its selection. Focus the loaded document only if
+    // the user hasn't already moved to another control while it loaded.
+    node.onload = () => {
+      if (document.activeElement === body && node.isConnected) node.focus({ preventScroll: true });
+    };
+  }
+  body.replaceChildren(node);
+  body.scrollTop = 0;
+  ($('textarea', node) || body).focus({ preventScroll: true });
+}
+
 function openViewer(title, node, insertable) {
+  if (!canLeaveViewer()) { node.dispose?.(); return false; }
+  editing = null;
   viewerPath = insertable;
   $('#viewer-title').textContent = title;
   $('#viewer-title').title = title;
-  $('#viewer-title').oncontextmenu = insertable ? (e) => fileMenu(e, insertable) : null;
-  $('#viewer-toggle').classList.add('hidden');
-  $('#viewer-toggle').onclick = null;
+  $('#viewer-title').oncontextmenu = insertable ? (e) => fileMenu(e, insertable, { edit: false }) : null;
+  $('#viewer-tools').replaceChildren();
   $('#viewer-insert').classList.toggle('hidden', !insertable);
-  const body = $('#viewer-body');
-  body.innerHTML = '';
-  body.append(node);
-  body.scrollTop = 0;
   $('#viewer').classList.remove('hidden');
+  showContent(node);
+  return true;
 }
-function closeViewer() { $('#viewer').classList.add('hidden'); }
 
-function codeView(text, classify) {
+function closeViewer() {
+  if (!canLeaveViewer()) return;
+  editing = null;
+  viewerPath = null;
+  $('#viewer').classList.add('hidden');
+  $('#viewer-body').firstElementChild?.dispose?.();
+  $('#viewer-body').replaceChildren();
+  $('#viewer-tools').replaceChildren();
+}
+
+function showFile(file, heading, edit = false) {
+  const path = file.path;
+  const title = () => (heading || `${tilde(path)}  ·  ${(file.size / 1024).toFixed(1)} KB`) + (file.truncated ? ' (truncated)' : '');
+  if (file.binary) return openViewer(title(), h('div', { class: 'empty' }, 'Binary file'), path);
+  let preview = !!file.preview;
+  const read = () => preview ? previewFrame(file.preview) : sourceView(h, file.content, false);
+  if (!openViewer(title(), edit ? sourceView(h, file.content, true) : read(), path)) return;
+  const tools = $('#viewer-tools');
+  const insert = $('#viewer-insert');
+
+  function controls() {
+    tools.replaceChildren();
+    insert.classList.remove('hidden');
+    if (file.preview) tools.append(h('button', { id: 'viewer-toggle', class: 'ghost small', onclick: () => {
+      preview = !preview;
+      controls();
+      showContent(read());
+    } }, preview ? 'Source' : 'Preview'));
+    if (file.revision) tools.append(h('button', { class: 'ghost small', onclick: () => {
+      const current = $('#viewer-body textarea');
+      const top = current?.scrollTop, left = current?.scrollLeft;
+      const node = sourceView(h, file.content, true);
+      showContent(node);
+      const area = $('textarea', node);
+      if (current) {
+        area.setSelectionRange(current.selectionStart, current.selectionEnd);
+        area.scrollTop = top;
+        area.scrollLeft = left;
+      }
+      editControls();
+    } }, icon('edit', 14), 'Edit'));
+  }
+
+  function editControls() {
+    const area = $('#viewer-body textarea');
+    const session = editing = { dirty: false, saving: false, save };
+    const update = () => {
+      session.dirty = area.value !== baseline;
+      saveButton.disabled = session.saving || !session.dirty;
+      done.textContent = session.dirty ? 'Discard' : 'Done';
+      $('#viewer-title').textContent = (session.dirty ? '● ' : '') + title();
+    };
+    let baseline = area.value;
+    const done = h('button', { class: 'ghost small', onclick: () => {
+      if (!canLeaveViewer()) return;
+      editing = null;
+      $('#viewer-title').textContent = title();
+      controls();
+      showContent(read());
+    } }, 'Done');
+    const saveButton = h('button', { class: 'small primary', title: keyLabel('Save (⌘S)'), onclick: save }, 'Save');
+    insert.classList.add('hidden');
+    tools.replaceChildren(done, saveButton);
+    area.addEventListener('input', update);
+    update();
+    async function save() {
+      if (session.saving || !session.dirty) return;
+      const content = area.value;
+      session.saving = done.disabled = true;
+      update();
+      try {
+        file = await api('PUT', '/api/file', { path, content, revision: file.revision });
+        baseline = content;
+        preview = !!file.preview && preview;
+        $('#viewer-title').title = title();
+        watchChanges(true);
+        toast('Saved.', 'ok');
+      } catch (e) { toast(e.message, 'err'); }
+      finally {
+        session.saving = done.disabled = false;
+        update();
+        area.focus({ preventScroll: true });
+      }
+    }
+  }
+  if (edit) editControls(); else controls();
+}
+
+function diffView(text, classify) {
   const box = h('div', { class: 'code' });
   const lines = text.split(/\r?\n/);
   if (lines.length && lines[lines.length - 1] === '') lines.pop();
   const frag = document.createDocumentFragment();
-  let n = 0;
   for (const line of lines) {
-    const cls = classify ? classify(line) : '';
-    frag.append(h('div', { class: `l ${cls}` }, h('span', { class: 'n' }, classify ? '' : ++n), h('span', { class: 't' }, line || ' ')));
+    frag.append(h('div', { class: `l ${classify(line)}` }, h('span', { class: 't' }, line || ' ')));
   }
   box.append(frag);
   return box;
@@ -809,21 +950,11 @@ function previewFrame({ markdown, body }) {
     style: { background: markdown ? 'var(--bg2)' : 'white' } });
 }
 
-async function viewFile(p, heading) {
+async function viewFile(p, heading, edit = false) {
   try {
     const f = await api('GET', `/api/file?preview=1&path=${encodeURIComponent(p)}`);
-    const title = (heading || `${tilde(p)}  ·  ${(f.size / 1024).toFixed(1)} KB`) + (f.truncated ? ' (truncated)' : '');
-    if (f.binary) return openViewer(title, h('div', { class: 'empty' }, 'Binary file'), p);
-    if (!f.preview) return openViewer(title, codeView(f.content), p);
-    openViewer(title, previewFrame(f.preview), p);
-    const toggle = $('#viewer-toggle');
-    toggle.classList.remove('hidden');
-    toggle.textContent = 'Source';
-    toggle.onclick = () => {
-      const source = toggle.textContent === 'Source';
-      $('#viewer-body').replaceChildren(source ? codeView(f.content) : previewFrame(f.preview));
-      toggle.textContent = source ? 'Preview' : 'Source';
-    };
+    if (edit && !f.revision) toast('Only regular UTF-8 text files up to 2 MB can be edited.', 'err');
+    showFile(f, heading, edit && !!f.revision);
   } catch (e) { toast(e.message, 'err'); }
 }
 
@@ -831,7 +962,7 @@ async function viewDiff(repo, f) {
   try {
     const { diff } = await api('GET', `/api/diff?repo=${encodeURIComponent(repo.path)}&file=${encodeURIComponent(f.path)}`);
     const node = diff.trim()
-      ? codeView(diff, (l) => (l.startsWith('@@') ? 'hunk' : /^(diff --git|index |--- |\+\+\+ |new file|deleted file|similarity|rename )/.test(l) ? 'meta' : l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : ''))
+      ? diffView(diff, (l) => (l.startsWith('@@') ? 'hunk' : /^(diff --git|index |--- |\+\+\+ |new file|deleted file|similarity|rename )/.test(l) ? 'meta' : l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : ''))
       : h('div', { class: 'empty' }, 'No textual diff.');
     openViewer(`${repo.name}/${f.path}  ·  diff vs ${repo.base}`, node, joinPath(repo.path, f.path));
   } catch (e) { toast(e.message, 'err'); }
@@ -1893,6 +2024,23 @@ function wireUi() {
   $('#round-badge').onclick = roundDialog;
   $('#btn-new-task').onclick = () => newThread();
   $('#viewer-close').onclick = closeViewer;
+  window.addEventListener('beforeunload', (e) => {
+    if (editing?.dirty) { e.preventDefault(); e.returnValue = true; }
+  });
+  $('#viewer').addEventListener('keydown', (e) => {
+    if (e.isComposing || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+    if (e.key.toLowerCase() === 's' && editing) {
+      e.preventDefault();
+      editing.save();
+    }
+    if (e.key.toLowerCase() !== 'a') return;
+    e.preventDefault();
+    const body = $('#viewer-body');
+    const source = $('textarea', body);
+    if (source) { source.focus(); source.select(); }
+    else if ($('iframe', body)) $('iframe', body).focus();
+    else window.getSelection().selectAllChildren(body);
+  });
   $('#viewer-insert').onclick = () => viewerPath && insertPath(S.activeId, viewerPath);
   $('#btn-schedules').onclick = (e) => { e.stopPropagation(); schedules.show(); };
   $('#git-summary').onclick = () => { setSidebar(true); $('[data-tab="changes"]').click(); };

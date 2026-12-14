@@ -254,6 +254,15 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     await until(() => previous.includes('finish this'), 10000, 'restored transcript');
     await until(() => cli.includes('RESUMED ' + session), 30000, 'exact session resume');
 
+    // File writes use the same local-only API on the Windows portable build.
+    const empty = await api('POST', '/api/file', { directory: r.path, name: 'new notes.md' });
+    const updated = await api('PUT', '/api/file', { path: empty.path, revision: empty.revision, content: '# New notes\n' });
+    const opened = await api('GET', '/api/file?preview=1&path=' + encodeURIComponent(empty.path));
+    assert.equal(opened.revision, updated.revision);
+    assert.match(opened.preview.body, /<h1>New notes/);
+    await assert.rejects(api('PUT', '/api/file', { path: empty.path, revision: empty.revision, content: 'stale' }), /changed on disk/);
+    await assert.rejects(api('POST', '/api/file', { directory: r.path, name: 'new notes.md' }), /already in use/);
+
     // An explicit plain shell must never receive review text as executable input.
     await api('POST', '/api/terminal/restart', { id, shellOnly: true });
     await assert.rejects(api('POST', `/api/loop/feedback?t=${thread.id}`, { text: 'comments' }), /Start Fake/);

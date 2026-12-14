@@ -578,3 +578,49 @@ test('Reveal selects files without opening them or passing their names to a shel
   assert.match(calls[3][1].at(-2), /test%2C%20file.md$/);
   assert.deepEqual(calls[4], ['xdg-open', [home]]);
 });
+
+test('file editing preserves UTF-8, BOM and Windows line endings and rejects stale versions', async () => {
+  const { readFileView, saveFile } = await import('../server/files.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-edit-'));
+  const file = path.join(root, 'test.md');
+  fs.writeFileSync(file, '\uFEFF# Start\r\n\r\nTest\r\n', { mode: 0o755 });
+  const initial = await readFileView(file, [root], true);
+  assert.equal(initial.content, '# Start\r\n\r\nTest\r\n');
+  const changes = { path: file, revision: initial.revision, content: '# Überschrift\n\nNew\n' };
+  const saved = await saveFile(changes, [root]);
+  assert.match(saved.preview.body, /Überschrift/);
+  assert.equal(fs.readFileSync(file, 'utf8'), '\uFEFF# Überschrift\r\n\r\nNew\r\n');
+  if (process.platform !== 'win32') assert.ok(fs.statSync(file).mode & 0o100);
+  await assert.rejects(saveFile(changes, [root]), /changed on disk/);
+  fs.writeFileSync(file, 'updated by agent');
+  await assert.rejects(saveFile({ ...changes, revision: saved.revision }, [root]), /changed on disk/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'updated by agent');
+  assert.deepEqual(fs.readdirSync(root), ['test.md']);
+});
+
+test('file creation is exclusive, limited to a child of the selected directory and cannot escape via a junction', async () => {
+  const { createFile, readFileView, saveFile } = await import('../server/files.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-create-'));
+  const directory = path.join(root, 'repo');
+  fs.mkdirSync(directory);
+  const name = 'Überblick & notes.txt';
+  const file = await createFile({ directory, name }, [directory]);
+  assert.equal(file.path, path.join(directory, name));
+  const saved = await saveFile({ ...file, content: 'hello' }, [directory]);
+  assert.equal(saved.content, 'hello');
+  await assert.rejects(createFile({ directory, name }, [directory]), /already in use/);
+  assert.equal(fs.readFileSync(file.path, 'utf8'), 'hello');
+  for (const bad of ['', '..', '.', '../out', '..\\out', '/root/file', 'a/b', 'C:\\text']) {
+    await assert.rejects(createFile({ directory, name: bad }, [directory]));
+  }
+  const link = path.join(directory, 'link');
+  fs.symlinkSync(root, link, 'junction');
+  await assert.rejects(createFile({ directory: link, name: 'outside' }, [directory]), /outside workspace/);
+  const outside = path.join(root, 'outside.txt');
+  fs.writeFileSync(outside, 'hello');
+  await assert.rejects(saveFile({ ...saved, path: path.join(link, 'outside.txt'), content: 'bad' }, [directory]), /outside workspace/);
+  for (const value of [Buffer.from([0, 1]), Buffer.from([0xff, 0xee]), Buffer.alloc(2 * 1024 * 1024 + 1, 'a')]) {
+    fs.writeFileSync(file.path, value);
+    assert.equal((await readFileView(file.path, [directory])).revision, undefined);
+  }
+});
