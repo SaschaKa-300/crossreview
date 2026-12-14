@@ -91,9 +91,19 @@ export function expandHome(p) {
   return p;
 }
 
-function merge(defaults, user) {
+// A custom instruction still needs the actual reviewer text. Keep Settings,
+// preview, manual delivery and opt-in automatic handoff on the same template.
+export function feedbackTemplate(value) {
+  const template = (typeof value === 'string' ? value : DEFAULT_PROMPTS.feedback)
+    .replace(/\{\{\s*reviews\s*\}\}/gi, '{{reviews}}');
+  if (template.includes('{{reviews}}')) return template;
+  return [template.trimEnd(), '{{reviews}}'].filter(Boolean).join('\n\n');
+}
+
+export function mergeConfig(defaults, user) {
   const out = { ...defaults, ...user };
   out.prompts = { ...defaults.prompts, ...(user.prompts || {}) };
+  out.prompts.feedback = feedbackTemplate(out.prompts.feedback);
   return out;
 }
 
@@ -104,7 +114,7 @@ export function loadConfig() {
     return structuredClone(DEFAULT_CONFIG);
   }
   const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
-  const config = merge(DEFAULT_CONFIG, raw);
+  const config = mergeConfig(DEFAULT_CONFIG, raw);
   // Migrate only the exact old default. Preserve customized file-based workflows.
   const legacy = DEFAULT_PROMPTS.review.split('{{custom}}')[0] + 'Write your review as a concise, numbered list of concrete findings (file:line, problem, suggested fix) to {{review_file}} and then reply "review done".\n{{custom}}';
   if (config.prompts.review === legacy) config.prompts.review = DEFAULT_PROMPTS.review;

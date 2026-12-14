@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { currentReview } from '../public/review-text.js';
 import path from 'node:path';
-import { expandHome } from './config.js';
+import { expandHome, feedbackTemplate } from './config.js';
 import { repoStatus, fullDiff, isInside } from './git.js';
 
 function newId() {
@@ -149,9 +149,7 @@ export function buildFeedbackPrompt(cfg, loop, { reviewers, custom, overrides = 
     used.push(name);
     blocks.push(`### Review from ${name}\n\n${text.trim()}`);
   }
-  // An empty or older custom template must not swallow both preview choices.
-  const template = cfg.prompts.feedback;
-  const prompt = fill(template.includes('{{reviews}}') ? template : template + '\n\n{{reviews}}', {
+  const prompt = fill(feedbackTemplate(cfg.prompts.feedback), {
     round: loop.round,
     reviewers: used.join(', ') || 'none',
     custom: custom || '',

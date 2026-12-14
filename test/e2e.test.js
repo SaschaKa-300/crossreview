@@ -53,7 +53,7 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
   const gravity = path.join(bin, IS_WIN ? 'agy.cmd' : 'agy');
   fs.copyFileSync(mock, gravity);
   fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
-    workspaceRoot: ws, trackUsage: false,
+    workspaceRoot: ws, trackUsage: false, prompts: { feedback: 'Please address the findings.' },
     agents: [{ id: 'fake', name: 'Fake', command, nameCommand: `${command} -p {prompt}`, enabled: true },
       { id: 'check', name: 'Checker', command: `${command} --reviewer`, enabled: true },
       { id: 'gravity', name: 'Antigravity', command: `"${gravity}"`, enabled: true },
@@ -79,6 +79,7 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
   try {
     await until(() => log.includes('running at'), 20000, `server start (log: ${log})`);
     const st = await api('GET', '/api/state');
+    assert.equal(st.config.prompts.feedback, 'Please address the findings.\n\n{{reviews}}');
     const r = st.repos.find((x) => x.name === 'app');
     assert.ok(r, `repo discovered: ${JSON.stringify(st.repos)}`);
 
@@ -180,7 +181,11 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     assert.equal(text, expected);
     const ready = async () => (await api('GET', '/api/inbox')).events.some((e) => e.kind === 'reviewed' && e.agent === 'check');
     const draft = await api('POST', loop('feedback'), { preview: true });
-    assert.ok(draft.prompt.includes(text));
+    assert.equal(draft.prompt, 'Please address the findings.\n\n### Review from Checker\n\n' + text);
+    await api('PUT', '/api/config', { ...st.config, prompts: { ...st.config.prompts, feedback: 'Fix these issues.' } });
+    const full = await api('POST', loop('feedback'), { preview: true, overrides: { check: 'Tool output\n' + text } });
+    assert.equal(full.prompt, 'Fix these issues.\n\n### Review from Checker\n\nTool output\n' + text);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(home, 'config.json'))).prompts.feedback, 'Fix these issues.\n\n{{reviews}}');
     assert.ok(await ready());
     let devOut = '';
     sock.on('message', (m) => {

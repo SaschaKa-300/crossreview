@@ -8,7 +8,7 @@ import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
-import { loadConfig, saveConfig, resolveRepos, expandHome, CONFIG_PATH, CONFIG_DIR, DEFAULT_PROMPTS, AGENT_PRESETS, activeAgents } from './config.js';
+import { loadConfig, mergeConfig, saveConfig, resolveRepos, expandHome, CONFIG_PATH, CONFIG_DIR, DEFAULT_PROMPTS, AGENT_PRESETS, activeAgents } from './config.js';
 import { createFile, readFileView, saveFile } from './files.js';
 import { Changes } from './changes.js';
 import { currentReview } from '../public/review-text.js';
@@ -267,7 +267,7 @@ app.put('/api/config', wrap((req, res) => {
     if (!String(a.command || '').trim()) throw new Error(`Agent "${a.name}" needs a command`);
     seen.add(a.id);
   }
-  cfg = { ...cfg, ...next };
+  cfg = mergeConfig(cfg, next);
   threads.agents = cfg.agents.map((a) => a.id);
   saveConfig(cfg);
   cachedRepos = null;
