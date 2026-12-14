@@ -246,7 +246,7 @@ app.get('/api/state', wrap(async (req, res) => {
     defaultPrompts: DEFAULT_PROMPTS,
     workspaceRoot: workspaceRoot(),
     repos: await Promise.all(repos().map(async (r) => ({ ...r, detectedLogo: !r.logo && r.exists && !!await detectLogo(r.path) }))),
-    agents: activeAgents(cfg).map((a) => ({ ...a, cwd: agentCwd(a, ws) })),
+    agents: activeAgents(cfg).map((a) => ({ ...a, cwd: agentCwd(a, ws), kind: kindOf(a.command) })),
     presets: AGENT_PRESETS,
     terminals: terms.status(),
     jobs: req.query.jobs === '0' ? [] : jobs.list(),
@@ -878,10 +878,18 @@ async function attach(ws, msg) {
     if (snapshot?.data) ws.send(JSON.stringify({ type: 'snapshot', id: msg.id, ...snapshot }));
   }
   ws.pending.delete(msg.id);
+  // Viewing an old Antigravity pane must never start a replacement CLI.
+  // --continue is workspace-wide and may now belong to a different thread.
+  const existing = terms.terms.get(msg.id);
+  const agy = kindOf(agent.command) === 'agy';
+  if (!msg.start && agy && existing?.exited) {
+    terms.attach(msg.id, ws);
+    return;
+  }
   const asleep = !!ctx.thread.sleeping?.[agentId];
-  const defer = stopped.has(msg.id) || ctx.thread.phase === 'complete' ||
+  const defer = stopped.has(msg.id) || ctx.thread.phase === 'complete' || (agy && snapshot?.data) ||
     (cfg.startOnDemand && agentId !== (ctx.thread.dev || ctx.thread.preferredDev) && !asleep);
-  if (!msg.start && defer && !terms.terms.has(msg.id)) {
+  if (!msg.start && defer && !existing) {
     ws.send(JSON.stringify({ type: 'stopped', id: msg.id, history: !!snapshot?.data, asleep }));
     return;
   }

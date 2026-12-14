@@ -1,4 +1,4 @@
-import { bindTerminal, linesOf } from './terminal-view.js';
+import { bindTerminal, linesOf, preserveHistory } from './terminal-view.js';
 import { currentReview, markedReview, finalReply } from './review-text.js';
 import DOMPurify from '/vendor/dompurify/purify.es.mjs';
 import { workspace } from './layout.js';
@@ -148,6 +148,7 @@ function connect() {
           pane.term.options.disableStdin = true;
           pane.el.classList.toggle('missing', !msg.history);
           pane.notice.replaceChildren(h('button', { onclick: () => attachPane(pane.agent.id, true) }, (msg.asleep ? 'Resume ' : 'Start ') + pane.agent.name));
+          if (msg.history && pane.agent.kind === 'agy') pane.notice.append('Use /resume after starting to find your conversation.');
           pane.notice.classList.remove('hidden');
           inbox.status();
           updateReviewAction();
@@ -239,10 +240,13 @@ function showExit(pane, msg) {
   const missing = msg.exitCode === 127;
   const name = pane.agent.name;
   pane.exited = true;
+  pane.term.options.disableStdin = true;
+  inbox.status();
   pane.el.classList.toggle('missing', missing);
   pane.notice.replaceChildren(
     ...(missing ? [icon('terminal', 26)] : []),
     h('strong', {}, missing ? `${name} unavailable` : msg.error || `Process exited (${msg.exitCode})`),
+    ...(!missing && pane.agent.kind === 'agy' && !pane.shellOnly ? ['Use /resume after restarting to find your conversation.'] : []),
     ...(missing ? [h('p', {}, `Install ${name} or check the command in Settings. Then restart this pane.`)] : []),
     h('div', { class: 'notice-actions' },
       h('button', { onclick: settingsDialog }, 'Settings'),
@@ -507,9 +511,7 @@ async function readOutput(id) {
     if (!node.isConnected || p.disposed) return;
     reader = new Terminal({ allowProposedApi: true, cols: p.term.cols, rows: p.term.rows,
       scrollback: 10000, reflowCursorLine: true, scrollOnEraseInDisplay: true, disableStdin: true });
-    const skipAlternate = (params) => params.some((v) => [47, 1047, 1049].includes(v));
-    for (const final of ['h', 'l']) reader.parser.registerCsiHandler({ prefix: '?', final }, skipAlternate);
-    reader.parser.registerCsiHandler({ final: 'J' }, ([mode]) => mode === 3);
+    preserveHistory(reader, () => true);
     let offset = 0;
     for (const [end, cols, rows] of sizes) {
       if (end > offset) await new Promise((resolve) => reader.write(data.slice(offset, end), resolve));

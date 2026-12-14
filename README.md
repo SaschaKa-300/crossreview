@@ -42,9 +42,10 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   conversation: Claude Code with `--resume <session id>` (the id is fixed when the pane starts and follows `/clear` or
   `/resume`), Codex with `codex resume <session id>` (from the open session file when available). On
   Windows, Crossreview looks for a unique new session in the pane's working directory. Ambiguous matches are skipped.
-  Crossreview uses `agy --continue` only for the last thread that used Antigravity. This opens the workspace's
-  most recent conversation. If a different one opens, type [`/resume`](https://antigravity.google/docs/cli/commands/resume/)
-  in that pane and search for the original task.
+  Switching threads keeps a live Antigravity conversation in its original process. If it ended, the saved output
+  stays visible until you choose **Start** or **Restart**. Only the last thread that used Antigravity is eligible
+  for `agy --continue`, which opens the workspace's most recent conversation. Use
+  [`/resume`](https://antigravity.google/docs/cli/commands/resume/) to find the original task if needed.
 - **Plan limits left.** Pane footers show how much of the 5-hour and weekly limit is left for Claude Code (from its
   status line data, Pro/Max/Ultra plans, after its first reply) and Codex (from its session files). Antigravity does
   not expose its limits, so its pane omits the indicator.

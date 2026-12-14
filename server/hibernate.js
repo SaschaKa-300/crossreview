@@ -33,7 +33,12 @@ export async function sleepKey(t, cfg) {
   const kind = kindOf(agent.command);
   if (!['claude', 'codex', 'agy'].includes(kind)) return;
   const bare = !splitCommand(agent.command).rest.trim();
-  if (bare && !t.lastInput && !t.resumed) return 'unused';
+  if (bare && !t.lastInput && !t.resumed) {
+    // A replacement process may have no keystrokes yet, even though its
+    // pane has a conversation we cannot reliably reopen by ID.
+    if (kind === 'agy' && readPaneSession(t.id)?.used) return;
+    return 'unused';
+  }
   if (cfg.resumeSessions === false || kind === 'agy') return;
   const saved = readPaneSession(t.id);
   const id = saved?.[kind];

@@ -39,8 +39,23 @@ export function linesOf(buffer, start = 0) {
   return lines.join('\n').trimEnd();
 }
 
+// A recording that leaves the alternate screen would otherwise end on
+// whatever was underneath it (often just the CLI's welcome screen).
+export function preserveHistory(term, inline, enabled = () => true) {
+  for (const final of ['h', 'l']) {
+    term.parser.registerCsiHandler({ prefix: '?', final }, params =>
+      enabled() && inline() && params.some(v => [47, 1047, 1049].includes(v)));
+  }
+  term.parser.registerCsiHandler({ final: 'J' }, ([mode]) => mode === 3 && enabled());
+}
+
 export function bindTerminal(p, id, body, jump, readOutput) {
   const { term, fit } = p;
+  const agy = p.agent?.kind === 'agy';
+  let historyOnly = false;
+  // Keep normal scrollback on redraw. Live full-screen TUIs and replacement
+  // shells must still be able to switch buffers.
+  if (agy) preserveHistory(term, () => historyOnly, () => !p.shellOnly);
   const update = () => {
     const b = term.buffer.active;
     const hidden = b.type !== 'normal' || b.viewportY === b.baseY;
@@ -167,8 +182,10 @@ export function bindTerminal(p, id, body, jump, readOutput) {
   let pending = [], generation = 0;
   p.afterReplay = (fn) => p.replaying ? pending.push(fn) : fn();
   p.replay = (msg, done) => {
+    if (agy) term.options.scrollOnEraseInDisplay = !p.shellOnly;
     if (msg.append) {
       p.afterReplay(() => {
+        historyOnly = false;
         term.options.disableStdin = false;
         if (msg.data) term.write(msg.data);
         p.repaint();
@@ -177,6 +194,7 @@ export function bindTerminal(p, id, body, jump, readOutput) {
       return;
     }
     const token = ++generation;
+    historyOnly = msg.type === 'snapshot' || !!msg.exited;
     pending = [];
     p.replaying = true;
     const cols = term.cols, rows = term.rows;
@@ -203,7 +221,7 @@ export function bindTerminal(p, id, body, jump, readOutput) {
       const target = hasLayout() && fit.proposeDimensions();
       term.resize(target?.cols || cols, target?.rows || rows);
       p.replaying = false;
-      term.options.disableStdin = msg.type === 'snapshot';
+      term.options.disableStdin = historyOnly || !!p.exited;
       if (term.cols !== cols || term.rows !== rows) p.resize(term);
       const place = positions.get(id);
       requestAnimationFrame(() => {

@@ -50,10 +50,13 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
   const profile = path.join(tmp, 'mock-profile');
   const mock = path.join(tmp, IS_WIN ? 'claude.cmd' : 'claude');
   fs.copyFileSync(path.join(bin, IS_WIN ? 'fakeagent.cmd' : 'fakeagent'), mock);
+  const gravity = path.join(bin, IS_WIN ? 'agy.cmd' : 'agy');
+  fs.copyFileSync(mock, gravity);
   fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
     workspaceRoot: ws, trackUsage: false,
     agents: [{ id: 'fake', name: 'Fake', command, nameCommand: `${command} -p {prompt}`, enabled: true },
       { id: 'check', name: 'Checker', command: `${command} --reviewer`, enabled: true },
+      { id: 'gravity', name: 'Antigravity', command: `"${gravity}"`, enabled: true },
       { id: 'sleep', name: 'Sleeper', command: `"${mock}" --profile "${profile}"`, enabled: true }],
   }));
 
@@ -267,6 +270,42 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     await api('POST', '/api/terminal/restart', { id, shellOnly: true });
     await assert.rejects(api('POST', `/api/loop/feedback?t=${thread.id}`, { text: 'comments' }), /Start Fake/);
     assert.equal((await api('GET', `/api/threads/${thread.id}`)).round, 3);
+
+    // Switching back must not silently launch another Antigravity conversation.
+    const old = await api('POST', '/api/threads', { repo: r.path, title: 'First task' });
+    const agy = old.id + '|gravity';
+    const send = (type, options = {}) => sock.send(JSON.stringify({ type, id: agy, ...options }));
+    const current = async () => (await api('GET', '/api/state')).terminals.find(t => t.id === agy);
+    const messages = [];
+    sock.on('message', data => {
+      const m = JSON.parse(data);
+      if (m.id === agy) messages.push(m);
+    });
+    send('attach', { start: true, cols: 120, rows: 30 });
+    const output = () => messages.map(m => m.data).join('');
+    await until(() => output().includes('FAKE READY'), 20000, 'Antigravity started');
+    send('input', { data: 'first task\r' });
+    await until(() => output().includes('you said: first task'), 10000, 'Antigravity reply');
+    const original = await current();
+    send('detach');
+    send('attach');
+    await until(() => messages.some(m => m.type === 'replay' && m.data.includes('first task')), 5000, 'live pane');
+    assert.equal((await current()).pid, original.pid);
+    send('input', { data: '/test-exit\r' });
+    send('detach');
+    await until(async () => (await current())?.exited, 10000, 'background exit');
+    send('attach');
+    const ended = await until(() => messages.find(m => m.type === 'replay' && m.exited), 5000, 'exited pane');
+    assert.match(ended.data, /you said: first task/);
+    assert.equal((await current()).pid, original.pid);
+    await api('PATCH', '/api/threads/' + old.id, { archived: true });
+    messages.length = 0;
+    send('attach');
+    await until(() => messages.some(m => m.type === 'stopped' && m.history), 5000, 'cold pane');
+    assert.ok(messages.some(m => m.type === 'snapshot' && m.data.includes('you said: first task')));
+    assert.equal(await current(), undefined);
+    send('attach', { start: true });
+    await until(async () => (await current())?.pid, 10000, 'explicit restart');
   } finally {
     sock?.close();
     server.kill();

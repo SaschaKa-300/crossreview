@@ -89,7 +89,7 @@ export function attention({ $, h, S, api, modal, toast, selectThread, setActive,
       const value = states[S.thread + '|' + id] || 'idle';
       const node = $('.state', pane.el);
       node.dataset.state = value;
-      node.textContent = pane.asleep ? 'Sleeping' : pane.stopped ? 'Stopped' : labels[value];
+      node.textContent = pane.asleep ? 'Sleeping' : pane.stopped ? 'Stopped' : pane.exited ? 'Exited' : labels[value];
       node.title = value === 'ready' ? 'No recent terminal output' : labels[value];
     }
   }

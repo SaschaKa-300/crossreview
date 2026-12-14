@@ -18,6 +18,7 @@ let line = '';
 process.stdin.on('data', (d) => {
   for (const ch of d.toString().replace(/\x1b\[20[01]~/g, '')) {
     if (ch === '\r' || ch === '\n') {
+      if (line === '/test-exit') process.exit(0);
       if (session >= 0 && args.includes('--profile') && line) {
         const dir = path.join(args[args.indexOf('--profile') + 1], 'projects', 'mock');
         fs.mkdirSync(dir, { recursive: true });

@@ -433,6 +433,10 @@ test('hibernation requires a known CLI and a terminal event newer than the promp
   assert.throws(() => resumeCommand(agent, t.id, { expected }));
   t.command = t.originalCommand = agent.command = 'agy';
   assert.equal(await sleepKey(t, cfg), undefined);
+  delete t.lastInput;
+  assert.equal(await sleepKey(t, cfg), 'unused');
+  writePaneSession(t.id, { used: true });
+  assert.equal(await sleepKey(t, cfg), undefined);
 });
 
 test('terminal transcripts preserve grid boundaries across restarts and scrollback trimming', async () => {
@@ -456,6 +460,28 @@ test('terminal transcripts preserve grid boundaries across restarts and scrollba
   assert.deepEqual(replaySizes(t), [[0, 120, 35], [mark - 2, 70, 35]]);
   t.buffer = 'next';
   assert.deepEqual(replaySizes(t), [[0, 70, 35]]);
+});
+
+test('Antigravity history keeps full-screen replies and survives a redraw without changing live modes', async (t) => {
+  const { default: xterm } = await import('@xterm/xterm');
+  const { preserveHistory, linesOf } = await import('../public/terminal-view.js');
+  const term = new xterm.Terminal({ allowProposedApi: true, scrollOnEraseInDisplay: true });
+  t.after(() => term.dispose());
+  const write = data => new Promise(resolve => term.write(data, resolve));
+  let recorded = true, agent = true;
+  preserveHistory(term, () => recorded, () => agent);
+  term.reset();
+  await write('Welcome\x1b[?1049h\x1b[2J\x1b[HOriginal reply\x1b[?1049l');
+  assert.match(linesOf(term.buffer.active), /Original reply/);
+  recorded = false;
+  await write('\x1b[2J\x1b[3');
+  await write('J\x1b[HReady\x1b[?1049hLive UI');
+  assert.equal(term.buffer.active.type, 'alternate');
+  await write('\x1b[?1049l');
+  assert.match(linesOf(term.buffer.active), /Original reply\nReady/);
+  agent = false;
+  await write('\x1b[3J');
+  assert.equal(linesOf(term.buffer.active), 'Ready');
 });
 
 test('terminal recovery waits for queued output, coalesces redraws and skips hidden panes', async (t) => {
