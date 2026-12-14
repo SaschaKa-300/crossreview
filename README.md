@@ -11,6 +11,8 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   image, or the logo/favicon found in the repo), and the header bar takes on a tint of the repo's color so you always know where
   you are. Inside a repo you can run several **threads** side by side as tabs. Each thread has its own three agent
   terminals, its own dev and reviewers, and its own round counter.
+  Pin up to four repos in the switcher. Click their logos in the top bar to switch, drag to reorder,
+  or focus a logo and press Shift + Left or Right. Pins are saved in this browser.
 - **Commands.** Press `Ctrl+K` (`⌘K` on Mac) to switch repos, search files or threads, focus an agent or run a command.
 - **Layout.** Drag headers to reorder panes and dividers to resize them. Double-click a header to focus or restore.
   The layout menu offers columns, stacked panes and full screen. The pane menu controls zoom and collapse.

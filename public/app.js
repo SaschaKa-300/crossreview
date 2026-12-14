@@ -2,6 +2,7 @@ import { bindTerminal, linesOf } from './terminal-view.js';
 import { currentReview, markedReview, finalReply } from './review-text.js';
 import DOMPurify from '/vendor/dompurify/purify.es.mjs';
 import { workspace } from './layout.js';
+import { repoPins } from './repo-pins.js';
 import { palette } from './palette.js';
 import { attention } from './attention.js';
 import { schedulePanel } from './schedules.js';
@@ -83,6 +84,7 @@ const S = {
   panes: {}, // id -> { term, fit, el, marker }
   sock: null,
 };
+const pins = repoPins({ $, h, S, logoEl, selectRepo });
 const schedules = schedulePanel({ h, api, modal, toast, state: S });
 const layout = workspace({ $, h, S, setActive, restartPane, stopPane, toast, readOutput, sendFrom: (id) => guarded(() => sendFeedback({ only: id, forcePreview: true })) });
 const inbox = attention({ $, h, S, api, modal, toast, selectThread, setActive, agentName, schedules, basename });
@@ -1097,6 +1099,7 @@ function roundDialog() {
 
 async function newThread(title = '') {
   const t = await api('POST', '/api/threads', { repo: S.repo, title });
+  if (t.repo !== S.repo) return; // A different shortcut won while the thread was being created.
   if (!S.threads.some((x) => x.id === t.id)) S.threads.push(t);
   await selectThread(t.id);
   $('#task-title').focus();
@@ -1550,6 +1553,7 @@ function readableOn(hex) {
 }
 
 function applyRepoTheme() {
+  pins.render();
   const repo = currentRepo();
   document.body.classList.toggle('tinted', !!repo);
   document.body.style.setProperty('--ws-color', repo?.color || '#6aa5ff');
@@ -1587,7 +1591,9 @@ async function saveThreadTitle(id, title) {
 const drafts = new Map();
 async function selectThread(id) {
   if (id === S.thread && Object.keys(S.panes).length) return;
+  const requestedRepo = S.repo;
   if (S.thread && S.pendingTitle != null) await saveThreadTitle(S.thread, S.pendingTitle);
+  if (S.repo !== requestedRepo) return;
   if (S.thread) {
     const draft = $('#custom-line').value;
     if (draft) drafts.set(S.thread, draft); else drafts.delete(S.thread);
@@ -1597,7 +1603,7 @@ async function selectThread(id) {
   const sameRepo = S.config && S.loop?.repo === S.repo;
   S.thread = id;
   const thread = await api('GET', `/api/threads/${id}`);
-  if (S.thread !== id) return;
+  if (S.thread !== id || S.repo !== requestedRepo) return;
   S.loop = thread;
   if (S.config?.startOnDemand) S.activeId = thread.dev || thread.preferredDev;
   if (S.loop.repo !== S.repo) {
@@ -1694,6 +1700,7 @@ function openRepoMenu() {
           h('span', { class: 'ri-name' }, r.name),
           h('span', { class: 'ri-meta' }, r.path === '*' ? `${S.repos.length} repos` : [ch?.branch ? `⎇ ${ch.branch}` : '', n ? `${n} changed` : ch?.isRepo ? 'clean' : '', ch?.ahead ? `↑${ch.ahead}` : ''].filter(Boolean).join(' · '))),
         live ? h('span', { class: 'ri-live', title: 'Agents working' }) : null,
+        r.path !== '*' && pins.toggle(r),
         r.path !== '*' ? h('button', { class: 'ghost small', title: 'Logo, color, push & deploy', onclick: (e) => { e.stopPropagation(); menu.classList.add('hidden'); repoSettings(r); } }, icon('settings', 14)) : null);
       list.append(el);
       el.dataset.key = r.path;

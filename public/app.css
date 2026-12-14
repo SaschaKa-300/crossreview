@@ -53,6 +53,16 @@ body.tinted #topbar { background: linear-gradient(100deg, color-mix(in srgb, var
 .brand img { width: 29px; height: 29px; }
 #repo-switch { padding: 5px 9px; gap: 9px; background: var(--bg); min-width: 0; max-width: 30vw; }
 #repo-switch:hover { background: var(--bg); }
+#repo-pins { display: flex; flex: none; }
+#repo-pins:empty { display: none; }
+#repo-pins button { padding: 4px; position: relative; user-select: none; touch-action: none; }
+#repo-pins .logo, .pin-toggle svg { pointer-events: none; }
+#repo-pins [aria-current] { background: color-mix(in srgb, var(--ws-color) 14%, var(--bg2)); border-color: var(--ws-color); }
+#repo-pins .moving { cursor: grabbing; z-index: 1; background: var(--bg3); box-shadow: 0 3px 9px #0004; }
+#repo-pins:has(.moving) button:not(.moving) { transition: transform .12s; }
+.pin-toggle[aria-pressed=true] { color: var(--accent); }
+.pin-toggle[aria-pressed=true] svg { fill: currentColor; }
+.pin-toggle[aria-disabled=true] { opacity: .35; cursor: default; }
 #repo-name, #repo-branch, .ri-name, .ri-meta, #viewer-title, .repo-head .meta, .repo-head .rname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #repo-name { font-weight: 600; }
 #repo-branch { color: var(--muted); font: 11px var(--mono); }
@@ -450,15 +460,28 @@ button, .pane { transition: border-color .14s, background-color .14s; }
 .schedule-run:has(.failed) { border-left-color: var(--bad); }
 .schedule-run:has(.ok) { border-left-color: var(--ok); }
 @container (max-width: 330px) { .pane-head .role { display: none; } }
+@media (max-width: 860px) {
+  #topbar:has(#repo-pins:not(:empty)) #btn-palette kbd { display: none; }
+}
 @media (max-width: 760px) {
   #round-badge, #btn-palette kbd, #agent-summary, #git-summary .st-A, #git-summary .st-D { display: none; }
+  #repo-pins button { padding: 3px; }
+  #repo-pins .logo { width: 21px; height: 21px; font-size: 13px; }
   #jobs-head { gap: 0; }
   #topbar { gap: 2px; }
 }
 @media (max-width: 480px) {
+  #topbar:has(#repo-pins:not(:empty)) #repo-switch { flex-shrink: 1; min-width: 40px; }
+  #repo-pins button { padding: 2px; }
   #connection { font-size: 0 !important; }
   #git-summary { max-width: 32vw; overflow: hidden; }
   #steps span + span::before { width: 10px; margin: 0 3px; }
+}
+@media (max-width: 420px) {
+  #topbar:has(#repo-pins:not(:empty)) #repo-switch { flex: none; gap: 1px; padding: 4px; }
+  #topbar:has(#repo-pins:not(:empty)) #repo-name { display: none; }
+  #topbar:has(#repo-pins:not(:empty)) #repo-logo { display: inline-flex; }
+  #topbar:has(#repo-pins:not(:empty)) > button.ghost { padding: 4px; }
 }
 .pane-body .xterm-viewport { background-color: var(--terminal); }
 .review-text { padding: 18px; font: 14px/1.6 var(--sans); white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -1,6 +1,7 @@
 // Fixed strokes stay legible in the narrow pane controls and at fractional display scales.
 const paths = {
   more: 'M4 12h1m6.5 0h1m6.5 0h1',
+  pin: 'M14 3L21 10L18 11L14 15L13 20L4 11L9 10L13 6ZM8.5 15.5L3 21',
   inbox: 'M3 13L6 4H18L21 13V20H3ZM3 13H8L10 16H14L16 13H21',
   claude: 'M12 2V22M2 12H22M7 3L17 21M3 7L21 17M3 17L21 7M7 21L17 3',
   codex: 'M4 7L10 12L4 17M12 17H20',

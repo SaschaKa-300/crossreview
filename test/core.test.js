@@ -523,3 +523,10 @@ test('recover only the matching final answer after tools, even across a terminal
   }
   assert.equal(terminalOutput('\x1b[?1049htool output\r\n' + answer + '\x1b[2J\x1b[H\x1b[?1049l'), 'tool output\n' + answer);
 });
+
+test('repo pins keep their order and skip duplicates, removed repos and extra slots', async () => {
+  const { pinnedPaths } = await import('../public/repo-pins.js');
+  const repos = ['a', 'b', 'c', 'd', 'e'].map((path) => ({ path }));
+  assert.deepEqual(pinnedPaths(['c', 'b', 'missing', 'b', 'e', 'd', 'a'], repos), ['c', 'b', 'e', 'd']);
+  assert.deepEqual(pinnedPaths(null, repos), []);
+});
