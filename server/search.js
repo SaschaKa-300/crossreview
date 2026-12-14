@@ -25,15 +25,23 @@ async function index(agents) {
 
 async function find({ options, live, agents }) {
   const { query, repo, open, limit, offset } = options;
-  // Trigram LIKE narrows the candidate set, excerpt verifies literal matches
-  // (including % and _) and preserves the original case for display.
-  const ascii = /^[\x20-\x7e]+$/.test(query);
-  const filters = [ascii && 'body LIKE ?', repo && 'repo=?', open && 'archived=0'].filter(Boolean);
-  const params = [...(ascii ? ['%' + query + '%'] : []), ...(repo ? [repo] : [])];
+  // LIKE checks the entire body of every candidate before sorting. Instead
+  // intersect a bounded set of literal trigrams in the detail=none index.
+  // Verify the exact substring only as we page through the newest hits.
+  const tokens = new Set();
+  if (/^[\x20-\x7e]{3,}$/.test(query)) {
+    const step = Math.max(1, Math.ceil((query.length - 2) / 16));
+    for (let i = 0; i <= query.length - 3; i += step) {
+      tokens.add('"' + query.slice(i, i + 3).replaceAll('"', '""') + '"');
+    }
+  }
+  const filters = [tokens.size && 'thread_text MATCH ?', repo && 'repo=?', open && 'archived=0'].filter(Boolean);
+  const params = [...(tokens.size ? [[...tokens].join(' AND ')] : []), ...(repo ? [repo] : [])];
   // Sort just row IDs. Broad matches must not spool every transcript into
   // a temporary sort table before returning the first page.
   const body = db.prepare('SELECT body FROM thread_text WHERE rowid=?');
-  const rows = db.prepare(`SELECT t.id, t.summary, t.seq FROM thread_text f JOIN threads t ON t.seq=f.rowid
+  const rows = db.prepare(`SELECT t.id, t.summary, t.seq FROM threads t
+    ${tokens.size ? 'JOIN thread_text f ON t.seq=f.rowid' : ''}
     ${filters.length ? 'WHERE ' + filters.join(' AND ') : ''}
     ORDER BY t.updated DESC,t.id DESC`);
   const hits = [];
@@ -51,7 +59,7 @@ async function find({ options, live, agents }) {
   for (const row of rows.iterate(...params)) {
     if (Object.hasOwn(live, row.id)) continue;
     const n = hits.length;
-    add(row, body.get(row.seq).body);
+    add(row, body.get(row.seq)?.body || '');
     if (hits.length > n && --remaining === 0) break;
   }
   return hits.sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id)).slice(offset, offset + limit);

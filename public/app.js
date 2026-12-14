@@ -81,6 +81,7 @@ const S = {
   repo: localStorage.getItem('aw.repo') || '*', // current repo: its path, or "*" for all repos
   thread: null, // current thread id
   threads: [], // open (not archived) threads of the current repo
+  threadTabs: new Map(),
   usage: {},
   panes: {}, // id -> { term, fit, el, marker }
   sock: null,
@@ -1789,18 +1790,33 @@ async function selectThread(id) {
 
 function renderThreadTabs() {
   const bar = $('#thread-tabs');
-  bar.innerHTML = '';
+  const prev = S.threadTabs;
+  S.threadTabs = new Map();
   for (const t of S.threads) {
     const dev = S.agents.find((a) => a.id === t.dev);
+    const old = prev.get(t.id);
+    const tab = old?.thread === t && old.dev === dev ? old.el : makeTab(t, dev);
+    tab.classList.toggle('on', t.id === S.thread);
+    if (old && old.el !== tab) old.el.replaceWith(tab);
+    S.threadTabs.set(t.id, { el: tab, thread: t, dev });
+  }
+  for (const [id, { el }] of prev) if (!S.threadTabs.has(id)) el.remove();
+  let next = bar.firstChild;
+  for (const { el } of S.threadTabs.values()) {
+    if (el === next) next = next.nextSibling;
+    else bar.insertBefore(el, next);
+  }
+  S.threadTabs.get(S.thread)?.el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+
+  function makeTab(t, dev) {
     const live = inbox.busy(t.id);
-    bar.append(h('div', { class: `ttab ${t.id === S.thread ? 'on' : ''}`, title: `${t.title || 'Untitled thread'}\nDev: ${dev?.name || t.dev || 'First message'} · round ${t.round} · ${t.phase}\nRight-click to rename or delete`, onclick: () => selectThread(t.id), oncontextmenu: (e) => threadMenu(t, e) },
+    return h('div', { class: 'ttab', title: `${t.title || 'Untitled thread'}\nDev: ${dev?.name || t.dev || 'First message'} · round ${t.round} · ${t.phase}\nRight-click to rename or delete`, onclick: () => selectThread(t.id), oncontextmenu: (e) => threadMenu(t, e) },
       h('span', { class: 'cdot', style: { width: '7px', height: '7px', borderRadius: '50%', background: dev?.color || '#888' } }),
       h('span', { class: 'tt' }, t.title || 'Untitled thread'),
       t.round > 1 || t.phase !== 'implementing' ? h('span', { class: 'tr' }, `R${t.round}`) : null,
       h('span', { class: live ? 'live' : 'live hidden', title: 'Agent working' }),
-      h('button', { class: 'tx', title: 'Close thread (stops its agents; it stays in Threads history)', onclick: (e) => { e.stopPropagation(); closeThread(t.id); } }, icon('close', 14))));
+      h('button', { class: 'tx', title: 'Close thread (stops its agents; it stays in Threads history)', onclick: (e) => { e.stopPropagation(); closeThread(t.id); } }, icon('close', 14)));
   }
-  $('.ttab.on', bar)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
 function deleteThread(t) {

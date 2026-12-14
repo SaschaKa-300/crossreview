@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
+import os from 'node:os';
 
 // Recount only files whose size or timestamps changed. Cache numbers, never file contents.
 const counts = new Map();
@@ -36,9 +37,9 @@ async function git(cwd, args, options) {
   }
 }
 
-function runGit(cwd, args, { allowFail = false, maxBuffer = 64 * 1024 * 1024 } = {}) {
+function runGit(cwd, args, { allowFail = false, maxBuffer = 64 * 1024 * 1024, env } = {}) {
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd, maxBuffer, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }, (err, stdout, stderr) => {
+    execFile('git', args, { cwd, maxBuffer, windowsHide: true, env: { ...process.env, ...env, GIT_OPTIONAL_LOCKS: '0' } }, (err, stdout, stderr) => {
       if (err && !allowFail) return reject(new Error(stderr || err.message));
       resolve(stdout);
     });
@@ -132,6 +133,27 @@ async function untrackedDiff(cwd, rel) {
   return git(cwd, ['diff', '--no-index', '--', '/dev/null', rel], { allowFail: true });
 }
 
+// Ask Git to diff all new paths together. Intent-to-add needs an index and
+// an empty blob, so isolate both in a private directory outside the repo.
+async function newFilesDiff(cwd, files) {
+  if (files.length >= 3 && !files.some((f) => f.endsWith('/'))) {
+    let dir;
+    try {
+      dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'crossreview-diff-'));
+      const env = { GIT_INDEX_FILE: path.join(dir, 'index'), GIT_OBJECT_DIRECTORY: dir };
+      const paths = path.join(dir, 'paths');
+      await fs.promises.writeFile(paths, files.join('\0') + '\0');
+      const flags = ['--literal-pathspecs', '-c', 'core.hooksPath=' + dir, '-c', 'core.splitIndex=false', '-c', 'core.fsmonitor=false'];
+      await git(cwd, [...flags, 'add', '--intent-to-add', '--pathspec-file-nul', '--pathspec-from-file=' + paths], { env });
+      return await git(cwd, [...flags, 'diff', '--ita-invisible-in-index', '--'], { env });
+    } catch { /* Older Git, disappearing paths or large output: retry individually. */ }
+    finally { if (dir) await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {}); }
+  }
+  let out = '';
+  for (const rel of files) out += await untrackedDiff(cwd, rel);
+  return out;
+}
+
 export async function fileDiff(cwd, rel) {
   const base = await diffBase(cwd);
   const untracked = (await git(cwd, ['ls-files', '--others', '--exclude-standard', '--', rel], { allowFail: true })).trim();
@@ -142,10 +164,9 @@ export async function fileDiff(cwd, rel) {
 /** Full diff of everything not yet pushed, including untracked files. */
 export async function fullDiff(cwd, status) {
   const sha = status?.baseSha || (await diffBase(cwd)).sha;
-  let out = await git(cwd, ['diff', '-M', sha, '--']);
+  const out = await git(cwd, ['diff', '-M', sha, '--']);
   const untracked = status ? status.files.filter((f) => f.status === '?').map((f) => f.path) : (await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0').filter(Boolean);
-  for (const rel of untracked) out += await untrackedDiff(cwd, rel);
-  return out;
+  return out + await newFilesDiff(cwd, untracked);
 }
 
 export function isInside(root, p) {

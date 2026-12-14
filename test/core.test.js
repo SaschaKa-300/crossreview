@@ -49,6 +49,27 @@ test('repoStatus reports modified, renamed (with spaces) and untracked files', a
   assert.match(await fileDiff(repo, 'a.txt'), /-one\n\+two/);
 });
 
+test('batch review diff preserves new files and leaves the real index and ignored files alone', async () => {
+  const { fullDiff } = await import('../server/git.js');
+  const { repo } = makeRepo();
+  const index = path.join(repo, '.git', 'index');
+  fs.writeFileSync(path.join(repo, '.git/info/exclude'), 'ignored.txt\n');
+  for (const [file, text] of [
+    ['new [1].txt', 'literal brackets\n'], ['-option.txt', 'leading dash'],
+    ['empty.txt', ''], ['binary.dat', Buffer.from([0, 1, 2])], ['ignored.txt', 'ignored content'],
+  ]) fs.writeFileSync(path.join(repo, file), text);
+  const before = fs.readFileSync(index);
+  const diff = await fullDiff(repo, await repoStatus(repo));
+  assert.match(diff, /\+literal brackets/);
+  assert.match(diff, /\+leading dash/);
+  assert.match(diff, /empty\.txt\nnew file mode/);
+  assert.match(diff, /Binary files .*binary\.dat differ/);
+  assert.match(diff, /\+n1\n\+n2/);
+  assert.match(diff, /rename to new name.txt/);
+  assert.doesNotMatch(diff, /ignored/);
+  assert.deepEqual(fs.readFileSync(index), before);
+});
+
 test('review and feedback prompts', async () => {
   const { root, repo } = makeRepo();
   const cfg = { ...DEFAULT_CONFIG, workspaceRoot: root };
@@ -223,6 +244,11 @@ test('Windows session matching handles large metadata, path variants and competi
     add(one);
     matchByCwd([pane, second]);
     assert.equal(readPaneSession(pane.termId), null);
+    const file = path.join(dir, `rollout-2026-03-03T13-22-10-${one}.jsonl`);
+    fs.writeFileSync(file, JSON.stringify({ payload: { cwd: 'C:/Projects/Other' } }) + '\n');
+    matchByCwd([pane]);
+    assert.equal(readPaneSession(pane.termId), null);
+    add(one);
     matchByCwd([pane]);
     assert.equal(readPaneSession(pane.termId).codex, one);
     add(two);
@@ -337,6 +363,22 @@ test('one live alert per actionable issue, cleared by input, recovery or feedbac
   assert.equal(a.events.length, 0);
 });
 
+test('long streaming reviews survive quoted instructions, buffer trims and a split closing marker', async () => {
+  const { Activity } = await import('../server/activity.js');
+  const t = { id: 't', history: [{ kind: 'review', round: 1, at: 1 }], round: 1 };
+  const a = new Activity(path.join(home, 'stream-inbox.json'), () => {}, { t });
+  const id = 't|codex';
+  a.signal(id, 'start');
+  a.beginReview(id, '1234abcd');
+  a.signal(id, 'output', '• Ran tests\r\n'.repeat(10000));
+  for (let i = 0; i < 100; i++) a.signal(id, 'output', 'End with "End review 1234abcd".\r\n');
+  assert.equal(a.events.length, 0);
+  a.signal(id, 'output', '• Review 1234abcd\r\nFirst\r\n\r\nSecond\r\n');
+  for (const c of 'End review 1234abcd') a.signal(id, 'output', c);
+  assert.equal(a.live.get(id).complete, 'First\n\nSecond');
+  assert.equal(a.events.length, 1);
+});
+
 test('status watcher coalesces bursts, bounds parallelism and stops on unsubscribe', async () => {
   const { Changes, relevantChange } = await import('../server/changes.js');
   assert.ok(relevantChange('.git\\refs\\heads\\main'));
@@ -380,7 +422,7 @@ test('history migrates once, pages beyond 200, indexes transcript changes and ne
   fs.writeFileSync(file, JSON.stringify(rows));
   const output = path.join(root, 'transcripts', 'task3--dev.log');
   fs.mkdirSync(path.dirname(output));
-  fs.writeFileSync(output, '\x1b[34mCheck the cache/Key_1.\x1b[0m');
+  fs.writeFileSync(output, '\x1b[34mCheck the cache/Key_1.\x1b[0m\n"a%b" _%_ Über\nabc bcd cde\n');
   let store = new History(root, ['dev']);
   try {
     assert.equal(store.list({ repo: 'app', offset: 240 }).length, 10);
@@ -389,6 +431,9 @@ test('history migrates once, pages beyond 200, indexes transcript changes and ne
     assert.equal((await find('cache/key_1'))[0].id, 'task3');
     assert.equal((await find('fix 229'))[0].id, 'task229');
     assert.equal((await find('cache/key%1')).length, 0);
+    for (const q of ['"a%b"', '_%_', 'über', '%_', 'a%b']) assert.equal((await find(q))[0].id, 'task3');
+    assert.equal((await find('abcde')).length, 0); // all trigrams present, wrong order
+    assert.deepEqual((await store.search({ query: 'fix', open: true, repo: 'app', offset: 2, limit: 2 })).map(t => t.id), ['task3', 'task2']);
     assert.equal((await find('xyz', { task4: { dev: 'xyZ' } }))[0].id, 'task4');
     const t = store.get('task3');
     t.title = 'New name';

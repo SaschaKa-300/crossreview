@@ -279,9 +279,12 @@ Open ⚙ Settings: the **Agent CLIs** section shows where each CLI was found, as
 
 ```bash
 npm test     # unit tests plus a terminal and server smoke test
+node test/performance.mjs   # median timings for review tracking, session matching, Git diffs and SQLite search
 ```
 
-CI runs the tests on macOS, Windows and Linux.
+CI runs the tests on macOS, Windows and Linux and records benchmark timings on Windows with Node 24.
+The benchmark uses temporary files and synthetic sessions. Use the same machine and Node version to
+compare revisions. Search timings require SQLite.
 
 ## License
 

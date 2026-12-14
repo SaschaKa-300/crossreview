@@ -75,16 +75,16 @@ export function attention({ $, h, S, api, modal, toast, selectThread, setActive,
     render();
   }
 
-  const active = new Set();
-  const busy = (thread) => active.has(thread);
+  const busy = (thread) => S.agents.some(({ id }) => {
+    const state = states[thread + '|' + id];
+    return state === 'working' || state === 'reviewing';
+  });
+  function updateTab(thread) {
+    const tab = S.threadTabs.get(thread);
+    if (tab) $('.live', tab.el).classList.toggle('hidden', !busy(thread));
+  }
 
   function status() {
-    active.clear();
-    for (const [id, value] of Object.entries(states)) {
-      if (value === 'working' || value === 'reviewing') active.add(id.split('|')[0]);
-    }
-    const tabs = $('#thread-tabs').children;
-    S.threads.forEach((t, i) => tabs[i]?.querySelector('.live')?.classList.toggle('hidden', !busy(t.id)));
     for (const [id, pane] of Object.entries(S.panes)) {
       const value = states[S.thread + '|' + id] || 'idle';
       const node = $('.state', pane.el);
@@ -110,7 +110,9 @@ export function attention({ $, h, S, api, modal, toast, selectThread, setActive,
     if (msg.type === 'activity') {
       if (msg.state) states[msg.id] = msg.state;
       else delete states[msg.id];
-      status();
+      const thread = msg.id.split('|')[0];
+      updateTab(thread);
+      if (thread === S.thread) status();
       return;
     }
     events = msg.events;
@@ -126,6 +128,7 @@ export function attention({ $, h, S, api, modal, toast, selectThread, setActive,
   }
   async function load() {
     ({ states, events } = await api('GET', '/api/inbox'));
+    for (const thread of S.threadTabs.keys()) updateTab(thread);
     render(); status();
   }
   $('#btn-inbox').onclick = show;

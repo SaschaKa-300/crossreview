@@ -163,6 +163,21 @@ function folderKey(dir) {
     : dir;
 }
 
+// Ambiguous Windows panes are retried every ten seconds. Cache only the
+// workspace, never the large system prompt in the same JSON record.
+const rolloutFolders = new Map();
+function rolloutFolder(file, stat) {
+  const version = [stat.dev, stat.ino, stat.birthtimeMs, stat.ctimeMs, stat.mtimeMs, stat.size].join('/');
+  const cached = rolloutFolders.get(file);
+  if (cached?.version === version) return cached.folder;
+  const folder = folderKey(firstLine(file)?.payload?.cwd);
+  if (folder) {
+    if (rolloutFolders.size >= 512) rolloutFolders.delete(rolloutFolders.keys().next().value);
+    rolloutFolders.set(file, { version, folder });
+  }
+  return folder;
+}
+
 /** Fallback without lsof. Only pair a new rollout if the match is unique in both directions. */
 export function matchByCwd(panes) {
   const claimed = new Set();
@@ -187,7 +202,7 @@ export function matchByCwd(panes) {
       const created = stat.birthtimeMs || stat.ctimeMs;
       const candidates = waiting.filter((p) => created >= p.startedAt - 2000);
       if (!candidates.length) continue;
-      const folder = folderKey(firstLine(file)?.payload?.cwd);
+      const folder = rolloutFolder(file, stat);
       const matches = candidates.filter((p) => folder && folder === p.folder);
       for (const pane of matches) pane.matches.push(matches.length === 1 ? { codex: id, codexFile: file } : null);
     } catch { /* The CLI may still be writing metadata. Retry on the next scan. */ }

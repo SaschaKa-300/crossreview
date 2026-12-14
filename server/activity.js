@@ -6,6 +6,20 @@ import { stripVTControlCharacters } from 'node:util';
 
 // PTYs have no portable busy flag. Only consider fresh output, never replayed scrollback.
 const prompt = /(?:do you want to (?:allow|proceed|run|make|trust|continue)|would you like to (?:run|allow|proceed)|allow (?:this|once)|requires? (?:your )?(?:permission|approval)|waiting for (?:your )?(?:input|approval)|press enter to (?:confirm|continue)|\[y\/n\]|\(y\/n\))/i;
+const answerLimit = 100000;
+
+// Keep small PTY writes cheap. A quoted prompt or a partial marker should
+// never cause a full transcript scan on each subsequent spinner frame.
+function appendReview(s, text) {
+  if (!text) return '';
+  s.answer += text;
+  if (s.answer.length > answerLimit + 16384) s.answer = s.answer.slice(-answerLimit);
+  const end = s.overlap + text;
+  s.overlap = end.slice(-18); // "End review " and up to seven key characters
+  if (!/end review [a-f0-9]{8}(?=[\s*:│┃.]*(?:[\r\n]|$))/i.test(end)) return '';
+  return markedReview(s.answer.slice(-answerLimit), s.key);
+}
+
 export class Activity {
   constructor(file, publish, threads) {
     Object.assign(this, { file, publish, threads });
@@ -61,6 +75,7 @@ export class Activity {
     s.key = key;
     s.complete = '';
     s.answer = '';
+    s.overlap = '';
     s.tail = '';
     this.set(id, 'reviewing');
   }
@@ -125,10 +140,10 @@ export class Activity {
       this.set(id, value.includes('\r') ? 'working' : 'idle');
     }
     if (kind === 'output') {
-      const text = stripVTControlCharacters(s.key ? value : value.slice(-1500));
-      if (s.key && s.state !== 'reviewed') {
-        s.answer = (s.answer + text).slice(-100000);
-        const complete = (text.includes(s.key) || s.answer.slice(-1500).includes(s.key)) && markedReview(s.answer, s.key);
+      const reviewing = s.key && s.state !== 'reviewed';
+      const text = stripVTControlCharacters(reviewing ? value : value.slice(-1500));
+      if (reviewing) {
+        const complete = appendReview(s, text);
         if (complete) {
           s.complete = complete;
           this.set(id, 'reviewed');
