@@ -533,6 +533,15 @@ async function readOutput(id) {
 const expanded = new Set(JSON.parse(localStorage.getItem('aw.expanded') || '[]'));
 const saveExpanded = debounce(() => localStorage.setItem('aw.expanded', JSON.stringify([...expanded])), 300);
 
+function fileMenu(event, path) {
+  event.preventDefault();
+  const label = S.windows ? 'Reveal in Explorer' : S.platform === 'darwin' ? 'Reveal in Finder' : 'Reveal in File Manager';
+  layout.popup(event, [[label, async () => {
+    try { await api('POST', '/api/reveal', { path }); }
+    catch (e) { toast(e.message, 'err'); }
+  }]]);
+}
+
 function fileNode(entry, depth, { root = false, branch = '' } = {}) {
   const wrap = h('div', { class: 'tnode', 'data-path': entry.path, 'data-name': entry.name.toLowerCase() });
   const st = S.changeIndex.get(entry.path);
@@ -542,6 +551,7 @@ function fileNode(entry, depth, { root = false, branch = '' } = {}) {
     draggable: true,
     title: entry.path,
     'data-branch': branch,
+    oncontextmenu: (e) => fileMenu(e, entry.path),
     ondragstart: (e) => { e.dataTransfer.setData('text/x-aw-path', entry.path); e.dataTransfer.setData('text/plain', entry.path); },
   },
   h('span', { class: 'twisty' }, entry.dir && icon(expanded.has(entry.path) ? 'down' : 'right', 13)),
@@ -684,6 +694,7 @@ function renderChanges() {
           rows.append(h('div', {
             class: 'file-row', title: `${f.path}\nClick: view diff · Alt-click: insert path · drag onto an agent`, draggable: true,
             ondragstart: (e) => { e.dataTransfer.setData('text/x-aw-path', abs); e.dataTransfer.setData('text/plain', abs); },
+            oncontextmenu: (e) => fileMenu(e, abs),
             onclick: (e) => (e.altKey ? insertPath(S.activeId, abs) : viewDiff(r, f)),
           },
           h('span', { class: `st st-${f.status}` }, f.status === '?' ? 'U' : f.status),
@@ -726,6 +737,7 @@ function openViewer(title, node, insertable) {
   viewerPath = insertable;
   $('#viewer-title').textContent = title;
   $('#viewer-title').title = title;
+  $('#viewer-title').oncontextmenu = insertable ? (e) => fileMenu(e, insertable) : null;
   $('#viewer-toggle').classList.add('hidden');
   $('#viewer-toggle').onclick = null;
   $('#viewer-insert').classList.toggle('hidden', !insertable);
@@ -1498,6 +1510,7 @@ async function reloadState({ rebuild = false } = {}) {
   S.config = st.config;
   S.home = st.home;
   S.sep = st.sep;
+  S.platform = st.platform;
   S.windows = st.platform === 'win32';
   S.windowsBuild = st.windowsBuild;
   const shell = basename(st.shell).replace(/\.exe$/i, '');

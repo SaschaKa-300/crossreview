@@ -81,6 +81,8 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
 
     await assert.rejects(api('POST', '/api/repos', { path: '' }), /Enter a folder path/);
     await assert.rejects(api('POST', '/api/repos', { path: path.join(repo, 'login.js') }), /No such folder/);
+    await assert.rejects(api('POST', '/api/reveal', { path: path.join(home, 'config.json') }), /outside workspace/);
+    await assert.rejects(api('POST', '/api/reveal', { path: 'relative.txt' }), /absolute workspace path/);
     const added = await api('POST', '/api/repos', { path: `"${repo}"` });
     assert.equal(added.path, repo);
     const doctor = await api('GET', '/api/doctor');

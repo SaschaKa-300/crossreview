@@ -35,9 +35,11 @@ export function workspace({ $, h, S, setActive, restartPane, stopPane, toast, re
       class: 'ghost', onclick: () => { menu.hidePopover(); action(); },
     }, label, checked && icon('check', 14))));
     menu.showPopover();
-    const rect = anchor.getBoundingClientRect();
-    menu.style.left = Math.max(4, rect.right - menu.offsetWidth) + 'px';
-    menu.style.top = Math.max(4, Math.min(innerHeight - menu.offsetHeight - 4, rect.bottom + 3)) + 'px';
+    const rect = anchor.getBoundingClientRect?.();
+    const left = rect ? rect.right - menu.offsetWidth : anchor.clientX;
+    const top = rect ? rect.bottom + 3 : anchor.clientY;
+    menu.style.left = Math.max(4, Math.min(innerWidth - menu.offsetWidth - 4, left)) + 'px';
+    menu.style.top = Math.max(4, Math.min(innerHeight - menu.offsetHeight - 4, top)) + 'px';
     menu.querySelector('button').focus();
   }
 
@@ -199,5 +201,5 @@ export function workspace({ $, h, S, setActive, restartPane, stopPane, toast, re
   new ResizeObserver(() => {
     if (width !== wrap.clientWidth && pref) { width = wrap.clientWidth; layout(); }
   }).observe(wrap);
-  return { init, theme, zoom, focus, layout, fullscreen, reveal };
+  return { init, theme, zoom, focus, layout, fullscreen, reveal, popup };
 }

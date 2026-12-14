@@ -530,3 +530,51 @@ test('repo pins keep their order and skip duplicates, removed repos and extra sl
   assert.deepEqual(pinnedPaths(['c', 'b', 'missing', 'b', 'e', 'd', 'a'], repos), ['c', 'b', 'e', 'd']);
   assert.deepEqual(pinnedPaths(null, repos), []);
 });
+
+test('Reveal checks workspace boundaries, junctions and deleted files', async () => {
+  const { revealTarget } = await import('../server/reveal.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-reveal-'));
+  const repo = path.join(root, 'repo');
+  const file = path.join(repo, 'résumé, final & notes.txt');
+  fs.mkdirSync(repo);
+  fs.writeFileSync(file, 'notes');
+  assert.deepEqual(await revealTarget(file, [repo]), { target: file, folder: false });
+  assert.deepEqual(await revealTarget(repo, [repo]), { target: repo, folder: true });
+  assert.deepEqual(await revealTarget(path.join(repo, 'deleted.txt'), [repo]), { target: repo, folder: true });
+  await assert.rejects(revealTarget(path.join(repo, '..', 'outside'), [repo]), /outside workspace/);
+  const external = path.join(root, 'other');
+  fs.mkdirSync(external);
+  fs.symlinkSync(external, path.join(repo, 'link'), 'junction');
+  await assert.rejects(revealTarget(path.join(repo, 'link', 'deleted.txt'), [repo]), /outside workspace/);
+});
+
+test('Reveal selects files without opening them or passing their names to a shell', async () => {
+  const { reveal } = await import('../server/reveal.js');
+  const { EventEmitter } = await import('node:events');
+  const target = String.raw`C:\My Repo\Budget, costs & notes ü.txt`;
+  const calls = [];
+  const launch = (...args) => {
+    calls.push(args);
+    const child = Object.assign(new EventEmitter(), { unref() {} });
+    queueMicrotask(() => child.emit('spawn'));
+    return child;
+  };
+  await reveal({ target, folder: false }, { platform: 'win32', launch });
+  assert.equal(path.win32.basename(calls[0][0]), 'explorer.exe');
+  assert.deepEqual(calls[0][1], [`/select,"${target}"`]);
+  assert.equal(calls[0][2].windowsVerbatimArguments, true);
+  assert.ok(!calls[0][2].shell);
+  const folder = path.win32.dirname(target);
+  await reveal({ target: folder, folder: true }, { platform: 'win32', launch });
+  assert.deepEqual(calls[1][1], [`"${folder}"`]);
+  const run = async (...args) => {
+    calls.push(args);
+    if (args[0] === 'dbus-send') throw new Error('No desktop service');
+  };
+  const file = { target: path.join(home, 'test, file.md'), folder: false };
+  await reveal(file, { platform: 'darwin', run });
+  assert.deepEqual(calls[2], ['/usr/bin/open', ['-R', file.target]]);
+  await reveal(file, { platform: 'linux', run });
+  assert.match(calls[3][1].at(-2), /test%2C%20file.md$/);
+  assert.deepEqual(calls[4], ['xdg-open', [home]]);
+});

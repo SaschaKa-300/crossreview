@@ -21,6 +21,7 @@ import { Scheduler, previewCron } from './scheduler.js';
 import { JobRunner } from './jobs.js';
 import { defaultShell, COMMIT_COMMAND, resolveCommand, clearResolveCache, candidatesFor, inheritedAgentVars, summarizeVars, loginWhich } from './env.js';
 import { usageFor, kindOf, claudeLaunchExtras } from './usage.js';
+import { reveal, revealTarget } from './reveal.js';
 import { pickFolders } from './picker.js';
 import { nameThread } from './naming.js';
 import { resumeCommand, paneSessionFile, scanCodexSessions, noteAgentUse, lastThreadFor } from './sessions.js';
@@ -399,6 +400,12 @@ app.get('/api/tree', wrap(async (req, res) => {
   res.json(out);
 }));
 function safeIsDir(p) { try { return fs.statSync(p).isDirectory(); } catch { return false; } }
+
+app.post('/api/reveal', wrap(async (req, res) => {
+  const item = await revealTarget(req.body?.path, allowedRoots());
+  await reveal(item);
+  res.json({ ok: true });
+}));
 
 app.get('/api/file', wrap(async (req, res) => {
   const p = path.resolve(String(req.query.path || ''));

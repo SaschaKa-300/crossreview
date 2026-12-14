@@ -50,6 +50,7 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   not expose its limits, so its pane omits the indicator.
 - **Multi-repo file tree.** Click a file or folder to insert its path into the active agent (`@path` for Claude and
   Antigravity, a plain path for Codex), or drag it onto any agent. Alt-click or the eye button opens a read-only preview.
+  Right-click a file in **Files** or **Changes** to reveal it in Explorer, Finder or your Linux file manager.
   Markdown and HTML render automatically. **Source** shows the original file. Previews support inline CSS and embedded
   raster images. Scripts, linked assets and external navigation are disabled.
 - **Changes per repo.** Lists every file that differs from what you last pushed (uncommitted edits *and* local commits),
