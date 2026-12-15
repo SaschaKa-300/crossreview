@@ -3,6 +3,7 @@ import { currentReview, markedReview, finalReply } from './review-text.js';
 import DOMPurify from '/vendor/dompurify/purify.es.mjs';
 import { workspace } from './layout.js';
 import { sourceView } from './source.js';
+import { composer, forgetDrafts } from './composer.js';
 import { binaryMedia } from './media-formats.js';
 import { mediaView } from './media-view.js';
 import { repoPins } from './repo-pins.js';
@@ -147,6 +148,8 @@ function connect() {
       case 'stopped':
         if (pane) {
           pane.stopped = true;
+          pane.canStart = msg.canStart;
+          pane.instance = null;
           pane.asleep = msg.asleep;
           pane.term.options.disableStdin = true;
           pane.el.classList.toggle('missing', !msg.history);
@@ -160,6 +163,9 @@ function connect() {
       case 'replay':
         if (pane) {
           pane.stopped = false;
+          pane.instance = msg.instance;
+          pane.hasOutput = msg.hasOutput;
+          pane.composer.mode(msg.shellOnly);
           pane.asleep = false;
           pane.exited = false;
           inbox.status();
@@ -187,6 +193,7 @@ function connect() {
         break;
       case 'output':
         if (pane) {
+          pane.hasOutput = msg.hasOutput;
           pane.write(msg.data);
           if (S.loop?.phase === 'reviewing' && S.loop.reviewers.includes(pane.agent.id)) checkReplies();
         }
@@ -213,6 +220,7 @@ function connect() {
         break;
       }
       case 'thread-deleted':
+        forgetDrafts(msg.id);
         S.threads = S.threads.filter((t) => t.id !== msg.id);
         if (msg.id === S.thread) { S.thread = null; if (S.threads[0]) selectThread(S.threads[0].id); else newThread(); }
         else renderThreadTabs();
@@ -260,7 +268,10 @@ function showExit(pane, msg) {
 
 function buildPanes() {
   const wrap = $('#panes');
-  for (const p of Object.values(S.panes)) p.dispose();
+  for (const p of Object.values(S.panes)) {
+    p.composer.dispose();
+    p.dispose();
+  }
   S.panes = {};
   wrap.replaceChildren();
   if (!S.agents.some((a) => a.id === S.activeId)) S.activeId = S.agents[0]?.id;
@@ -273,6 +284,11 @@ function buildPanes() {
     return;
   }
   for (const [i, agent] of S.agents.entries()) {
+    const id = termId(agent.id);
+    const message = composer({ h, id, name: agent.name, toast,
+      activate: () => { pane.composing = true; setActive(agent.id, false); },
+      submit: (text) => sendMessage(pane, id, text),
+    });
     const body = h('div', { class: 'pane-body' });
     const notice = h('div', { class: 'pane-notice hidden' });
     const upload = h('input', { type: 'file', multiple: true, class: 'hidden', onchange: () => {
@@ -288,7 +304,7 @@ function buildPanes() {
         h('div', { class: 'spacer' }),
         h('span', { class: 'state' }),
         btn('more', agent.name + ' options')),
-      body, notice,
+      body, notice, message.el,
       h('div', { class: 'pane-foot' },
         upload, btn('attach', 'Attach files to ' + agent.name, () => upload.click()),
         h('span', { class: 'cwd', title: agent.cwd }, tilde(agent.cwd)),
@@ -336,17 +352,16 @@ function buildPanes() {
         return true;
       });
     }
-    const id = termId(agent.id);
     term.onData((data) => { if (!pane.replaying && !pane.stopped) send({ type: 'input', id, data }); });
     term.onResize((size) => { if (pane.attached && !pane.replaying) pane.resize(size); });
-    const pane = { term, fit, el, notice, agent, marker: null };
+    const pane = { term, fit, el, notice, agent, composer: message, marker: null };
     pane.mount = () => {
       if (term.element || pane.disposed) return;
       term.open(body);
       // xterm 6 starts the scrollbar at height zero when opened after writes.
       // Sync it before restoring a saved scroll position on the next frame.
       if (term.buffer.active.baseY) term._core?._viewport?.queueSync?.();
-      term.textarea.addEventListener('focus', () => setActive(agent.id, false));
+      term.textarea.addEventListener('focus', () => { pane.composing = false; setActive(agent.id, false); });
     };
     S.panes[agent.id] = pane;
     pane.resize = ({ cols, rows }) => send({ type: 'resize', id, cols, rows });
@@ -369,6 +384,7 @@ function buildPanes() {
     el.addEventListener('dragleave', () => el.classList.remove('drop'));
     el.addEventListener('drop', (e) => {
       el.classList.remove('drop');
+      pane.composing = message.el.contains(e.target);
       const p = e.dataTransfer.getData('text/x-aw-path');
       if (p) { e.preventDefault(); insertPath(agent.id, p); return; }
       const files = [...(e.dataTransfer.files || [])];
@@ -378,6 +394,7 @@ function buildPanes() {
     el.addEventListener('paste', (e) => {
       const files = [...(e.clipboardData?.items || [])].filter((i) => i.kind === 'file').map((i) => i.getAsFile()).filter(Boolean);
       if (!files.length) return;
+      if (message.el.contains(e.target) && e.clipboardData.getData('text/plain')) return;
       e.preventDefault();
       e.stopPropagation();
       attachFiles(agent.id, files);
@@ -389,6 +406,32 @@ function buildPanes() {
   renderRoles();
   // Measure only after all siblings, splitters and saved sizes are in place.
   if (S.sock?.readyState === 1) for (const id of Object.keys(S.panes)) attachPane(id);
+}
+
+async function sendMessage(pane, id, text) {
+  const shell = !!pane.shellOnly;
+  const socket = S.sock;
+  const deadline = Date.now() + 15000;
+  let instance = pane.instance;
+  let starting = false;
+  // Only an explicit send can start an unused pane. Wait for live output,
+  // not a saved transcript or an early connection to the login shell.
+  while (true) {
+    if (socket !== S.sock || socket?.readyState !== 1) throw new Error('Reconnect before sending.');
+    if (paneFor(id) !== pane || pane.disposed || shell !== !!pane.shellOnly) throw new Error('Pane changed. Your draft is saved.');
+    if (pane.exited) throw new Error('Restart this pane before sending.');
+    instance ||= pane.instance;
+    if (instance !== pane.instance) throw new Error('Terminal changed. Check the pane and try again.');
+    if (pane.stopped && !starting) {
+      if (!pane.canStart) throw new Error('Start this pane before sending.');
+      starting = true;
+      attachPane(pane.agent.id, true);
+    }
+    if (pane.instance && !pane.replaying && pane.hasOutput) break;
+    if (Date.now() > deadline) throw new Error('Terminal is still starting. Your draft is saved.');
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  await api('POST', '/api/terminal/message', { id, text, instance: pane.instance });
 }
 
 const reportVisible = debounce(() => {
@@ -456,10 +499,12 @@ function canInsert(id) {
 function insertPath(agentId, absPath) {
   const agent = S.agents.find((a) => a.id === agentId);
   if (!agent) return;
-  if (!canInsert(agentId)) return;
-  let p = relTo(S.panes[agentId]?.cwd || agent.cwd, absPath);
+  const pane = S.panes[agentId];
+  let p = relTo(pane?.cwd || agent.cwd, absPath);
   if (/\s/.test(p)) p = `"${p}"`;
   const text = `${agent.pathPrefix || ''}${p} `;
+  if (pane?.composing) return pane.composer.insert(text);
+  if (!canInsert(agentId)) return;
   send({ type: 'input', id: termId(agentId), data: `\x1b[200~${text}\x1b[201~` });
   setActive(agentId);
   toast(`→ ${agent.name}: ${text.trim()}`);
@@ -467,7 +512,9 @@ function insertPath(agentId, absPath) {
 
 /** Save pasted/dropped files on the server and paste their paths into the agent, like a terminal does. */
 async function attachFiles(agentId, files) {
-  if (!canInsert(agentId)) return;
+  const pane = S.panes[agentId];
+  const box = pane?.composing && pane.composer;
+  if (!box && !canInsert(agentId)) return;
   const agent = S.agents.find((a) => a.id === agentId);
   const id = termId(agentId);
   const paths = [];
@@ -481,9 +528,11 @@ async function attachFiles(agentId, files) {
       paths.push(/\s/.test(j.path) ? `"${j.path}"` : j.path);
     } catch (e) { toast(`Could not attach ${f.name || 'the picture'}: ${e.message}`, 'err'); }
   }
-  if (!paths.length || !canInsert(agentId)) return;
-  if (id !== termId(agentId)) return toast('The active thread changed. Attach the files again in the intended thread.', 'err');
+  if (!paths.length) return;
+  if (paneFor(id) !== pane) return toast('The active thread changed. Attach the files again in the intended thread.', 'err');
   const text = `${paths.join(' ')} `;
+  if (box) return box.insert(text);
+  if (!canInsert(agentId)) return;
   send({ type: 'input', id, data: `\x1b[200~${text}\x1b[201~` });
   setActive(agentId);
   toast(`→ ${agent?.name || agentId}: ${paths.length === 1 ? 'file attached' : `${paths.length} files attached`}`);

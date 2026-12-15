@@ -1,5 +1,7 @@
 import { decodeTranscript, encodeTranscript, recordSize, replaySizes } from './transcript.js';
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { stripVTControlCharacters } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import pty from 'node-pty';
@@ -57,7 +59,7 @@ export class TerminalManager {
     const data = t.pending;
     t.pending = '';
     if (!t.clients.size) return;
-    const frame = JSON.stringify({ type: 'output', id: t.id, data });
+    const frame = JSON.stringify({ type: 'output', id: t.id, data, hasOutput: t.hasOutput });
     for (const c of t.clients) if (c.readyState === 1) c.send(frame);
   }
 
@@ -103,9 +105,12 @@ export class TerminalManager {
     const env = cleanEnv(extraEnv);
     const proc = pty.spawn(shell, args, { name: 'xterm-256color', cols, rows, cwd: dir, env });
     const term = { id, proc, sizes, originalCommand, flags, resumed, startedAt: Date.now(), scrollback: previous, get buffer() { return this.scrollback.slice(-SCROLLBACK_BYTES); }, pending: '', total: previous.length, transcript, dirty: false, mark: null, clients: new Set(), cols, rows, cwd: dir, command, exited: false, lastOutput: Date.now() };
+    term.instance = randomUUID();
     recordSize(term);
     proc.onData((data) => {
       if (this.terms.get(id) !== term) return;
+      // Initial ConPTY cursor queries alone don't mean the CLI is ready.
+      if (!term.hasOutput && (data.includes('\x1b[?2004h') || stripVTControlCharacters(data).trim())) term.hasOutput = true;
       this.signal(id, 'output', data);
       // Keep the last screen visible while the CLI loads. Only push it into
       // scrollback when a replacement screen actually arrives.
@@ -149,7 +154,9 @@ export class TerminalManager {
     const markOffset = t.mark != null && t.mark >= start ? t.mark - start : null;
     const buffer = t.buffer;
     const append = !!snapshot?.data && buffer.startsWith(snapshot.data);
-    ws.send(JSON.stringify({ type: 'replay', id, append, sizes: append ? [] : replaySizes(t), data: append ? buffer.slice(snapshot.data.length) : buffer, exited: t.exited, exitCode: t.exitCode, shellOnly: !t.command, cwd: t.cwd, markOffset }));
+    ws.send(JSON.stringify({ type: 'replay', id, instance: t.instance, hasOutput: !!t.hasOutput,
+      append, sizes: append ? [] : replaySizes(t), data: append ? buffer.slice(snapshot.data.length) : buffer,
+      exited: t.exited, exitCode: t.exitCode, shellOnly: !t.command, cwd: t.cwd, markOffset }));
   }
 
   detach(ws) {
@@ -161,11 +168,11 @@ export class TerminalManager {
   write(id, data) {
     const t = this.terms.get(id);
     if (t && !t.exited) {
-      // Replies to terminal queries and focus reports aren't user edits.
-      if (!/^(?:\x1b\[(?:[IO]|[?>]?[\d;]*[Rc])|\x1b\](?:10|11|12);rgb:[\da-f/]+(?:\x07|\x1b\\))+$/i.test(data)) {
+      // Terminal replies, focus reports and mouse scrolling aren't drafts.
+      if (!/^(?:\x1b\[(?:[IO]|[?>]?[\d;]*[Rc]|<\d+;\d+;\d+[Mm])|\x1b\](?:10|11|12);rgb:[\da-f/]+(?:\x07|\x1b\\))+$/i.test(data)) {
         t.edit = (t.edit || 0) + 1;
         t.lastInput = Date.now();
-        t.draft = !/[\r\x03]$/.test(data);
+        t.draft = !/[\r\x03\x15]$/.test(data);
         this.signal(id, 'input', data);
       }
       t.proc.write(data);
@@ -173,7 +180,7 @@ export class TerminalManager {
   }
 
   /** Paste text the way a terminal does (bracketed paste) and optionally press Enter. */
-  paste(id, text, submit) {
+  paste(id, text, submit, onSubmitted) {
     const t = this.terms.get(id);
     if (!t || t.exited) return false;
     const clean = text.replace(/\r\n/g, '\n').replace(/\x1b\[20[01]~/g, '');
@@ -183,11 +190,16 @@ export class TerminalManager {
     t.lastInput = Date.now();
     t.draft = true;
     for (const c of t.clients) if (c.readyState === 1) c.send(JSON.stringify({ type: 'mark', id }));
-    t.proc.write(`\x1b[200~${clean}\x1b[201~`);
+    const paste = `\x1b[200~${clean}\x1b[201~`;
+    t.proc.write(paste);
     if (submit) {
       // TUIs need a moment to absorb a large paste before Enter is treated as "send".
       const delay = Math.min(1500, 250 + clean.length / 20);
-      setTimeout(() => { if (this.terms.get(id) === t && t.edit === edit) this.write(id, '\r'); }, delay);
+      setTimeout(() => {
+        const current = this.terms.get(id) === t && !t.exited && t.edit === edit;
+        if (current) this.write(id, '\r');
+        onSubmitted?.(current ? paste : null);
+      }, delay);
     }
     return true;
   }

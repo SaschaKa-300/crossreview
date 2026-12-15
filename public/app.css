@@ -195,8 +195,16 @@ body.tinted #topbar { background: linear-gradient(100deg, color-mix(in srgb, var
 .role:empty { display: none; }
 .pane button.ghost { padding: 5px; }
 /* FitAddon measures this element's entire box. Keep the gutters outside its grid. */
-.pane-body { position: relative; flex: 1; min-height: 0; margin: 8px 1px 4px 8px; }
+.pane-body { position: relative; flex: 1; min-height: 0; margin: 8px 1px 4px 8px; overflow: clip; }
 .pane-body .xterm { height: 100%; }
+.composer { flex: none; display: flex; align-items: flex-end; gap: 4px; background: var(--bg2); border: 1px solid var(--line); border-radius: 8px; margin: 3px 7px 5px; padding: 3px; }
+.composer:focus-within { border-color: var(--pane-color); }
+.composer textarea { flex: 1; field-sizing: content; min-height: 28px; max-height: min(154px, 24vh); resize: none; padding: 4px 6px;
+  font: 13px/20px var(--sans); background: transparent; border: 0; overflow-wrap: anywhere; tab-size: 4; }
+.composer button { width: 28px; height: 28px; flex: none; padding: 0; border: none; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.composer button:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 23%, transparent); }
+.composer button:disabled { background: transparent; color: var(--muted); }
+.stacked .composer textarea { max-height: 68px; }
 .jump-latest { position: absolute; right: 20px; bottom: 10px; z-index: 6; width: 30px; height: 30px; padding: 0; border-radius: 50%; box-shadow: 0 2px 8px #0005; }
 .jump-latest[hidden] { display: none; }
 .output-reader { padding: 18px; font: 14px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
@@ -457,7 +465,7 @@ button, .pane { transition: border-color .14s, background-color .14s; }
 #review-status .chip { font-size: 11px; padding: 2px 6px; border-color: transparent; background: transparent; }
 #next-thread { margin-left: auto; }
 #panes.stacked { flex-direction: column; overflow-y: auto; }
-#panes.stacked .pane { min-height: 146px; }
+#panes.stacked .pane { min-height: 200px; }
 .pane-head { cursor: grab; height: 36px; user-select: none; touch-action: none; }
 .pane-head > .icon { color: var(--pane-color); stroke-width: 2.4; }
 .pane-head .pname { overflow: hidden; text-overflow: ellipsis; }

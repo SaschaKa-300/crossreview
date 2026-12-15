@@ -603,6 +603,24 @@ app.post('/api/paste', wrap((req, res) => {
   res.json({ ok: true });
 }));
 
+// A draft belongs to the exact process shown when the user sent it. Never
+// deliver a delayed message into a restarted agent or a replacement shell.
+app.post('/api/terminal/message', wrap(async (req, res) => {
+  const { id, instance, text } = req.body;
+  const term = terms.terms.get(id);
+  if (!term || term.exited || term.instance !== instance) throw new Error('Terminal changed. Check the pane and try again.');
+  if (typeof text !== 'string' || !text.trim()) throw new Error('Enter a message.');
+  if (term.draft) throw new Error('Finish or clear the input in the terminal first.');
+  if (activity.live.get(id)?.state === 'waiting') throw new Error('Answer the prompt in the terminal first.');
+  const paste = await new Promise(resolve => terms.paste(id, text, true, resolve));
+  if (!paste) throw new Error('Send interrupted. Check the terminal before retrying.');
+  if (term.command) {
+    noteInput(id);
+    noteTyping(term, paste + '\r', false);
+  }
+  res.json({ ok: true });
+}));
+
 // ---- Review loop
 // An opt-in applies to one exact set of running panes. Never re-arm a
 // pending send from saved history after a restart or role change.
@@ -933,7 +951,8 @@ async function attach(ws, msg) {
   const defer = stopped.has(msg.id) || ctx.thread.phase === 'complete' || (agy && snapshot?.data) ||
     (cfg.startOnDemand && agentId !== (ctx.thread.dev || ctx.thread.preferredDev) && !asleep);
   if (!msg.start && defer && !existing) {
-    ws.send(JSON.stringify({ type: 'stopped', id: msg.id, history: !!snapshot?.data, asleep }));
+    ws.send(JSON.stringify({ type: 'stopped', id: msg.id, history: !!snapshot?.data, asleep,
+      canStart: ctx.thread.phase !== 'complete' && !stopped.has(msg.id) && (asleep || !snapshot?.data) }));
     return;
   }
   stopped.delete(msg.id);

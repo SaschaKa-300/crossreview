@@ -535,6 +535,29 @@ test('hibernation requires a known CLI and a terminal event newer than the promp
   assert.equal(await sleepKey(t, cfg), undefined);
 });
 
+test('message submissions preserve multiline text and cancel delayed Enter on edit or restart', async () => {
+  const { TerminalManager } = await import('../server/pty.js');
+  const terms = new TerminalManager();
+  clearInterval(terms.flusher);
+  const id = 'thread|agent', writes = [];
+  const pane = () => ({ clients: new Set(), proc: { write: data => writes.push(data) } });
+  terms.terms.set(id, pane());
+  const submit = text => new Promise(resolve => terms.paste(id, text, true, resolve));
+  const text = 'First line\r\n\r\n  Second line 🚀\twith spaces  ';
+  const sent = submit(text);
+  terms.write(id, '\x1b[<64;32;16M');
+  const expected = '\x1b[200~' + text.replaceAll('\r\n', '\n') + '\x1b[201~';
+  assert.equal(await sent, expected);
+  assert.deepEqual(writes, [expected, '\x1b[<64;32;16M', '\r']);
+  const interrupted = submit('interrupted');
+  terms.write(id, 'x');
+  assert.equal(await interrupted, null);
+  const stale = submit('before restart');
+  terms.terms.set(id, pane());
+  assert.equal(await stale, null);
+  assert.equal(writes.filter(data => data === '\r').length, 1);
+});
+
 test('terminal transcripts preserve grid boundaries across restarts and scrollback trimming', async () => {
   const { recordSize, replaySizes, encodeTranscript, decodeTranscript } = await import('../server/transcript.js');
   const t = { total: 0, sizes: [], cols: 120, rows: 35, buffer: '' };

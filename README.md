@@ -14,6 +14,10 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   Pin up to four repos in the switcher. Click their logos in the top bar to switch, drag to reorder,
   or focus a logo and press Shift + Left or Right. Pins are saved in this browser.
 - **Commands.** Press `Ctrl+K` (`⌘K` on Mac) to switch repos, search files or threads, focus an agent or run a command.
+- **Draft messages.** Type or paste into the box below a terminal. Press **Enter** to send, **Shift+Enter**
+  for a new line, or click the send arrow. File paths and attachments go into the draft while you're composing.
+  Drafts stay separate for each thread and pane until you send them or reload the page. You can still type directly
+  into the terminal for shortcuts, permissions and interactive prompts.
 - **Layout.** Drag headers to reorder panes and dividers to resize them. Double-click a header to focus or restore.
   The layout menu offers columns, stacked panes and full screen. The pane menu controls zoom and collapse.
   Layouts are saved per repo in this browser. Choose System, Light or Dark in Settings.

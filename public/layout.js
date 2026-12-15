@@ -77,7 +77,7 @@ export function workspace({ $, h, S, setActive, restartPane, stopPane, toast, re
         const size = vertical() ? 'clientHeight' : 'clientWidth';
         const start = el[size], total = start + S.panes[next].el[size];
         const weight = (pref.sizes[id] || 1) + (pref.sizes[next] || 1);
-        const min = Math.min(total / 2, vertical() ? 146 : 220);
+        const min = Math.min(total / 2, vertical() ? 200 : 220);
         return (delta) => {
           const left = weight * Math.max(min, Math.min(total - min, start + delta)) / total;
           el.style.flexGrow = pref.sizes[id] = left;

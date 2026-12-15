@@ -97,17 +97,32 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     assert.equal(thread.dev, null);
     const id = `${thread.id}|fake`;
     sock = new WebSocket(`ws://127.0.0.1:${port}/ws`, { origin: base });
-    let out = '';
-    sock.on('message', (m) => { const x = JSON.parse(m); if (x.type === 'output' || x.data) out += x.data || ''; });
+    let out = '', instance;
+    sock.on('message', (m) => {
+      const x = JSON.parse(m);
+      if (x.type === 'replay' && x.id === id) instance = x.instance;
+      if (x.type === 'output' || x.data) out += x.data || '';
+    });
     await new Promise((res, rej) => { sock.on('open', res); sock.on('error', rej); });
     sock.send(JSON.stringify({ type: 'attach', id, cols: 100, rows: 30 }));
     await until(() => out.includes('FAKE READY'), 30000, `agent start (output: ${JSON.stringify(out.slice(-800))})`);
 
-    for (const msg of ['please fix the login bug']) {
-      sock.send(JSON.stringify({ type: 'input', id, data: msg }));
-      sock.send(JSON.stringify({ type: 'input', id, data: '\r' }));
-      await until(() => out.includes(`you said: ${msg}`), 10000, `echo of "${msg}"`);
-    }
+    // The composer follows the same developer selection and title path as
+    // direct typing. It must not merge a message into an unfinished prompt.
+    const message = (text) => api('POST', '/api/terminal/message', { id, instance, text });
+    assert.ok(instance);
+    await assert.rejects(message('  \n'), /Enter a message/);
+    await assert.rejects(api('POST', '/api/terminal/message', { id, instance: 'stale', text: 'old' }), /Terminal changed/);
+    assert.equal((await api('GET', '/api/threads/' + thread.id)).dev, null);
+    await message('please fix the login bug');
+    await until(() => out.includes('you said: please fix the login bug'), 10000, 'composer submission');
+    assert.equal((await api('GET', '/api/threads/' + thread.id)).dev, 'fake');
+    sock.send(JSON.stringify({ type: 'input', id, data: 'unfinished' }));
+    await until(() => out.includes('unfinished'), 10000, 'direct terminal draft');
+    await assert.rejects(message('keep separate'), /Finish or clear/);
+    sock.send(JSON.stringify({ type: 'input', id, data: '\r' }));
+    await until(() => out.includes('you said: unfinished'), 10000, 'direct terminal submission');
+    assert.ok(!out.includes('keep separate'));
     // A picture pasted onto the pane is saved and its path is handed to the agent.
     const up = await fetch(`${base}/api/attachment?id=${encodeURIComponent(id)}&name=image.png`, { method: 'POST', headers: { ...H, 'Content-Type': 'image/png' }, body: Buffer.from([0x89, 0x50, 0x4e, 0x47]) });
     const att = await up.json();
