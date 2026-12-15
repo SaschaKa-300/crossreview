@@ -53,7 +53,7 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
   const gravity = path.join(bin, IS_WIN ? 'agy.cmd' : 'agy');
   fs.copyFileSync(mock, gravity);
   fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
-    workspaceRoot: ws, trackUsage: false, prompts: { feedback: 'Please address the findings.' },
+    workspaceRoot: ws, trackUsage: false, prompts: { review: 'Review this branch.', feedback: 'Please address the findings.' },
     agents: [{ id: 'fake', name: 'Fake', command, nameCommand: `${command} -p {prompt}`, enabled: true },
       { id: 'check', name: 'Checker', command: `${command} --reviewer`, enabled: true },
       { id: 'gravity', name: 'Antigravity', command: `"${gravity}"`, enabled: true },
@@ -179,6 +179,10 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     }
     const text = await until(async () => (await api('GET', loop('reviews'))).check?.text, 20000, 'terminal review');
     assert.equal(text, expected);
+    const reviewPreview = (await api('GET', loop('reviews') + '&output=1')).check;
+    assert.equal(reviewPreview.scoped, true);
+    assert.equal(reviewPreview.reply, expected);
+    assert.equal(reviewPreview.output.split('Last paragraph.').length, 2);
     const ready = async () => (await api('GET', '/api/inbox')).events.some((e) => e.kind === 'reviewed' && e.agent === 'check');
     const draft = await api('POST', loop('feedback'), { preview: true });
     assert.equal(draft.prompt, 'Please address the findings.\n\n### Review from Checker\n\n' + text);

@@ -8,6 +8,8 @@ const OLD_DIR = path.join(os.homedir(), '.agent-workbench');
 export const CONFIG_DIR = process.env.AW_HOME || (!fs.existsSync(NEW_DIR) && fs.existsSync(OLD_DIR) ? OLD_DIR : NEW_DIR);
 export const CONFIG_PATH = process.env.AW_CONFIG || path.join(CONFIG_DIR, 'config.json');
 
+export const REVIEW_BOUNDARY = 'Start the final reply with "Review {{review_id}}" on its own line and finish with "End review {{review_id}}" on its own line.';
+
 export const DEFAULT_PROMPTS = {
   review: [
     'Please review the changes {{dev}} just made (review round {{round}}).',
@@ -20,7 +22,7 @@ export const DEFAULT_PROMPTS = {
     'Look for bugs, edge cases, security problems, missing tests and anything that does not match the intent of the change. Do not modify any code.',
     '{{custom}}',
     'Reply directly in this terminal with all findings, including file, line, problem and suggested fix. If there are none, say so. Do not write a review file.',
-    'Start the final reply with "Review {{review_id}}" on its own line and finish with "End review {{review_id}}" on its own line.',
+    REVIEW_BOUNDARY,
   ].join('\n'),
   feedback: [
     'Here are the review comments from round {{round}} ({{reviewers}}).',

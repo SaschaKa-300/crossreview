@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { currentReview } from '../public/review-text.js';
 import path from 'node:path';
-import { expandHome, feedbackTemplate } from './config.js';
+import { expandHome, feedbackTemplate, REVIEW_BOUNDARY } from './config.js';
 import { repoStatus, fullDiff, isInside } from './git.js';
 
 function newId() {
@@ -96,6 +96,12 @@ export async function buildReviewPrompts(cfg, repos, loop, { reviewers, custom, 
   await fs.promises.writeFile(diffPath, diffText);
   const diffLines = diffText.split('\n').length;
   const prompts = {};
+  // Even a two-line custom request needs a unique turn in the agent's log.
+  // Show the addition in preview and respect any subsequent manual edits.
+  let template = cfg.prompts.review;
+  if (reviewId && !template.includes('{{review_id}}') && !template.includes('{{review_file}}')) {
+    template += '\n\n' + REVIEW_BOUNDARY;
+  }
   for (const id of reviewers) {
     const cwd = typeof agentCwd === 'function' ? agentCwd(id) : agentCwd;
     const fileLines = [];
@@ -110,7 +116,7 @@ export async function buildReviewPrompts(cfg, repos, loop, { reviewers, custom, 
     const diffVar = !diffText ? '' : diffLines <= (cfg.inlineDiffMaxLines ?? 300)
       ? 'Diff:\n```diff\n' + diffText.trimEnd() + '\n```'
       : `The full diff (${diffLines} lines) is in ${displayPath(diffPath, cwd)}`;
-    prompts[id] = fill(cfg.prompts.review, {
+    prompts[id] = fill(template, {
       dev: devName, round: loop.round, review_id: reviewId,
       changed_files: fileLines.join('\n') || '(no uncommitted or unpushed changes found in the selected repos)',
       diff: diffVar, diff_file: displayPath(diffPath, cwd),

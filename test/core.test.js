@@ -84,6 +84,11 @@ test('review and feedback prompts', async () => {
   assert.match(prompts.codex, /Focus on X\./);
   assert.match(prompts.codex, /End review 0123abcd/);
   assert.doesNotMatch(prompts.codex, /round-1-review-codex\.md/);
+  const preview = async review => (await buildReviewPrompts({ ...cfg, prompts: { review } }, repos, loop,
+    { reviewers: ['codex'], agentCwd: root, reviewId: '0123abcd' })).prompts.codex;
+  assert.match(await preview('Please review this branch.'), /^Please review this branch\.\n\n.*"Review 0123abcd".*"End review 0123abcd"/);
+  assert.equal(await preview('Review {{review_id}}'), 'Review 0123abcd');
+  assert.doesNotMatch(await preview('Save to {{review_file}}'), /0123abcd/);
 
   fs.writeFileSync(reviewFile(cfg, loop, 'codex'), '1. a.txt is wrong\n');
   const fb = buildFeedbackPrompt(cfg, loop, { reviewers: ['codex', 'agy'], custom: '', overrides: { agy: 'agy says fine' } });
@@ -746,6 +751,9 @@ test('recover only the matching final answer after tools, even across a terminal
     { type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'hidden' }, { type: 'text', text: 'One.' }, { type: 'text', text: 'Two.\n\nThree.' }] } },
     { type: 'user', message: { content: 'next' } }, { type: 'assistant', message: { content: 'later' } });
   assert.equal(sessionReply(codex, key, true), answer);
+  const paragraph = text => ({ type: 'response_item', payload: { role: 'assistant', phase: 'final_answer', content: text } });
+  assert.equal(sessionReply(jsonl(event('user_message', prompt), event('agent_message', 'Checking'),
+    event('agent_message', 'One.'), paragraph('One.'), paragraph('Two.'), paragraph('Three.'), event('task_complete')), key, true), answer);
   assert.equal(sessionReply(claude, key, true), ''); // No end_turn.
   const unfinished = jsonl(event('user_message', prompt), event('agent_message', 'Review ' + key + '\\nOne.'), event('task_complete'));
   assert.equal(sessionReply(unfinished, key, true), '');
@@ -754,6 +762,31 @@ test('recover only the matching final answer after tools, even across a terminal
     assert.equal(sessionReply(log, '00001234'), '');
   }
   assert.equal(terminalOutput('\x1b[?1049htool output\r\n' + answer + '\x1b[2J\x1b[H\x1b[?1049l'), 'tool output\n' + answer);
+});
+
+test('review previews replay redraws, preserve real repetitions and recover a cleared final screen', async () => {
+  const { reviewOutput } = await import('../server/replies.js');
+  const { markedReview, finalReply } = await import('../public/review-text.js');
+  const prior = 'Earlier turn that should stay private.\r\n';
+  const intro = '\x1b[?1049h\x1b[2J\x1b[HWorking (1m 14s • esc to interrupt)';
+  const tool = 'Tool result: git status';
+  const body = '1. Keep all findings, including the ones that wrap across multiple terminal rows.\n\n  repeated\n  repeated\n\n2. Last paragraph.';
+  const banner = 'Review abcd1234\n' + body + '\nEnd review abcd1234';
+  const paint = text => '\x1b[H\x1b[2J' + tool + '\r\n' + text.replaceAll('\n', '\r\n');
+  const redraws = Array.from({ length: 100 }, (_, i) => paint(banner.slice(0, i)) + '\r\n⣟ Loading...').join('');
+  const footer = '\r\n  Worked for 1m 38s • 12:00\r\n─────────\r\n› Ask Codex to do anything\r\n  GPT-6 medium · repo\r\n  ← for agents · esc to interrupt';
+  const sizes = [[0, 60, 26], [prior.length + intro.length, 48, 23]];
+  const data = prior + intro + redraws + paint(banner) + footer;
+  for (const end of ['', '\x1b[2J\x1b[H\x1b[?1049l']) {
+    const output = await reviewOutput({ data: data + end, sizes }, prior.length);
+    assert.equal(output, tool + '\n' + banner);
+    assert.equal(markedReview(output, 'abcd1234'), body);
+  }
+  const agy = '▸ Thought for 13s\r\n\r\n' + body.replaceAll('\n', '\r\n') +
+    '\r\n───────────\r\n>\r\n───────────\r\n? for shortcuts   auto · Gemini';
+  const output = await reviewOutput({ data: '⣯ Loading...\r\x1b[2K' + agy });
+  assert.equal(finalReply(output), body);
+  assert.equal(await reviewOutput({ data: 'draft\rfinal\r\nKeep me' }), 'final\nKeep me');
 });
 
 test('Antigravity recovers only final prose for the requested review, even with no visible terminal', async () => {

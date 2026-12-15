@@ -67,12 +67,11 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
     for each Codex or Claude Code pane. Leave a field blank for the CLI default. Restart existing panes to apply changes.
   - **Request review** pastes your saved review prompt into each reviewer, with the changed-file list and the diff
     (inline if small, otherwise as a file path), plus an optional custom line. Each reviewer replies in the terminal.
-  - **Send reviews** sends all paragraphs of each final reply to the developer. The default prompt puts a unique
-    marker on either side of the answer. If the markers are missing, check the editable preview. Choose
-    **Full terminal output** to recover anything missed, or select specific text in the terminal before sending.
-    If the screen clears, Crossreview can recover the reply from a local Codex, Claude or Antigravity transcript
-    containing the current review ID. **Send reply to dev…** in the pane menu also reads saved terminal output
-    outside a review round.
+  - **Send reviews** prefers the matching final answer from the local Codex, Claude or Antigravity transcript.
+    For custom terminal prompts without `{{review_id}}`, Crossreview adds a one-line request for unique start and
+    end markers. You can edit it in the prompt preview. File-based prompts stay unchanged.
+    **Full terminal output** replays the saved terminal at its recorded sizes so you can include tool output
+    without every intermediate redraw. You can also select text in a pane or use **Send reply to dev…** outside a round.
   - **Auto-send to dev** is off by default. Check it in **Roles** before requesting a review to send one combined
     reply per round in this thread. It waits for all reviewers and an idle developer. Uncheck it to cancel.
     A draft, a changed developer session, incomplete replies or opening the feedback preview leaves handoff manual.

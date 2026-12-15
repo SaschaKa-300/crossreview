@@ -28,9 +28,9 @@ function restore(term, place) {
   term.scrollToLine(row);
 }
 
-export function linesOf(buffer, start = 0) {
+export function linesOf(buffer, start = 0, end = buffer.length) {
   const lines = [];
-  for (let i = start; i < buffer.length; i++) {
+  for (let i = start; i < end; i++) {
     const line = buffer.getLine(i);
     if (!line) continue;
     const text = line.translateToString(!buffer.getLine(i + 1)?.isWrapped);

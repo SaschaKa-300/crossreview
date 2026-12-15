@@ -11,8 +11,8 @@ import { WebSocketServer } from 'ws';
 import { loadConfig, mergeConfig, saveConfig, resolveRepos, expandHome, CONFIG_PATH, CONFIG_DIR, DEFAULT_PROMPTS, AGENT_PRESETS, activeAgents } from './config.js';
 import { createFile, readFileView, saveFile } from './files.js';
 import { Changes } from './changes.js';
-import { currentReview } from '../public/review-text.js';
-import { antigravityReply, nativeReply, terminalOutput } from './replies.js';
+import { currentReview, markedReview } from '../public/review-text.js';
+import { antigravityReply, nativeReply, reviewOutput, terminalOutput } from './replies.js';
 import { Activity } from './activity.js';
 import { TerminalManager } from './pty.js';
 import { repoStatus, fileDiff, isInside } from './git.js';
@@ -25,7 +25,7 @@ import { reveal, revealTarget } from './reveal.js';
 import { pickFolders } from './picker.js';
 import { nameThread } from './naming.js';
 import { resumeCommand, paneSessionFile, scanCodexSessions, noteAgentUse, lastThreadFor } from './sessions.js';
-import { decodeTranscript, replaySizes } from './transcript.js';
+import { decodeTranscript } from './transcript.js';
 import { hibernate, sleepKey } from './hibernate.js';
 import { chooseDeveloper, submittedPrompt, modelOptions, roleFlags } from './roles.js';
 import { History } from './history.js';
@@ -523,10 +523,8 @@ app.get('/api/terminal/output', wrap(async (req, res) => {
   const thread = wsOf(req).thread;
   const agent = agentById(req.query.agent);
   if (!agent) throw new Error('Unknown agent');
-  const term = terms.terms.get(`${thread.id}|${agent.id}`);
   res.set('Cache-Control', 'no-store');
-  if (term) return res.json({ data: term.buffer, sizes: replaySizes(term) });
-  res.json(decodeTranscript(await fs.promises.readFile(transcriptPath(thread.id, agent.id), 'utf8')));
+  res.json(await terms.transcript(`${thread.id}|${agent.id}`, transcriptPath(thread.id, agent.id)));
 }));
 
 app.post('/api/terminal/stop', wrap((req, res) => {
@@ -587,6 +585,17 @@ app.post('/api/paste', wrap((req, res) => {
 // An opt-in applies to one exact set of running panes. Never re-arm a
 // pending send from saved history after a restart or role change.
 const pendingFeedback = new Map();
+
+async function renderedReview(ws, id, key) {
+  const tid = termId(ws, id);
+  const term = terms.terms.get(tid);
+  const scoped = !!key && term?.reviewId === key && term.reviewMark != null;
+  const offset = scoped ? Math.max(0, term.reviewMark - term.total + term.buffer.length) : 0;
+  const recording = await terms.transcript(tid, transcriptPath(ws.key, id)).catch(() => ({ data: '' }));
+  const output = await reviewOutput(recording, offset).catch(() => terminalOutput(recording.data.slice(offset)));
+  return { scoped, output, marked: markedReview(output, key) };
+}
+
 function unchanged(job) {
   const { ws, request, target, input, sources } = job;
   const t = ws.thread;
@@ -626,8 +635,14 @@ async function tryAutomatic(job) {
           activity.set(source.id, 'reviewed');
         }
       }
-      if (job.replies[agentId]) replies[agentId] = job.replies[agentId];
     }
+    // Activity can spot the end marker before the browser finishes painting.
+    // Resolve the completed review once, never on every progress update.
+    if (!job.replies[agentId] && replies[agentId]) {
+      const key = request.reviewId;
+      job.replies[agentId] = (await renderedReview(ws, agentId, key)).marked || replies[agentId];
+    }
+    if (job.replies[agentId]) replies[agentId] = job.replies[agentId];
     if (!replies[agentId]?.trim()) return;
   }
   if (['claude', 'codex'].includes(kindOf(target.originalCommand)) && !await sleepKey(target, cfg)) return;
@@ -673,20 +688,16 @@ app.get('/api/loop/reviews', wrap(async (req, res) => {
       const term = terms.terms.get(tid);
       if (term && !term.command) return;
       const key = request?.to?.includes(id) ? request.reviewId : null;
-      const data = await terms.transcript(tid, transcriptPath(ws.key, id)).catch(() => '');
-      const scoped = !!key && term?.reviewId === key && term.reviewMark != null;
-      const offset = scoped
-        ? Math.max(0, term.reviewMark - term.total + data.length) : 0;
       const result = st[id] ||= {};
-      result.output = terminalOutput(data.slice(offset));
-      const live = activity.live.get(tid);
-      if (!result.output && key && live?.key === key) result.output = live.answer?.trim() || live.complete || '';
-      result.scoped = scoped;
       const kind = kindOf(agent.command);
-      const reply = kind === 'agy'
-        ? await antigravityReply(term?.cwd || agentCwd(agent, ws), key)
-        : await nativeReply(tid, kind, key);
-      if (reply) result.reply = reply;
+      const [{ scoped, output, marked }, reply] = await Promise.all([
+        renderedReview(ws, id, key),
+        kind === 'agy' ? antigravityReply(term?.cwd || agentCwd(agent, ws), key) : nativeReply(tid, kind, key),
+      ]);
+      const live = activity.live.get(tid);
+      result.scoped = scoped;
+      result.output = output || reply || result.text || (key && live?.key === key && live.answer?.trim()) || '';
+      if (reply || marked) result.reply = reply || marked;
     }));
   }
   res.json(st);

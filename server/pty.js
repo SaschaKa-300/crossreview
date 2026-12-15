@@ -63,7 +63,7 @@ export class TerminalManager {
 
   async transcript(id, file) {
     const t = this.terms.get(id);
-    return t ? t.buffer : decodeTranscript(await fs.promises.readFile(file, 'utf8')).data;
+    return t ? { data: t.buffer, sizes: replaySizes(t) } : decodeTranscript(await fs.promises.readFile(file, 'utf8'));
   }
 
   shell() {

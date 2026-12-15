@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { sessionFile, readPaneSession } from './sessions.js';
-import { markedReview } from '../public/review-text.js';
+import { markedReview, withoutFooter } from '../public/review-text.js';
+import { linesOf, preserveHistory } from '../public/terminal-view.js';
 
 function prose(content) {
   if (typeof content === 'string') return content;
@@ -18,7 +19,7 @@ export function sessionReply(jsonl, key, requireComplete = false) {
   if (!/^[a-f0-9]{8}$/.test(key)) return '';
   let matched = false;
   let parts = [];
-  let started = false, complete = false;
+  let started = false, complete = false, final = false;
   for (const line of jsonl.split('\n')) {
     let row;
     try { row = JSON.parse(line); } catch { continue; }
@@ -30,7 +31,7 @@ export function sessionReply(jsonl, key, requireComplete = false) {
     if (blocks.some((b) => b?.type === 'tool_result') || /_call(?:_output)?$/.test(event.type)) {
       parts = [];
       if (matched) started = true;
-      complete = false;
+      complete = final = false;
       continue;
     }
     const text = prose(event.content ?? event.message).trim();
@@ -53,11 +54,15 @@ export function sessionReply(jsonl, key, requireComplete = false) {
     complete = event.stop_reason === 'end_turn';
     if (blocks.some((b) => b?.type === 'tool_use') || event.stop_reason === 'tool_use') {
       parts = [];
+      final = false;
       continue;
     }
-    if (event.phase === 'commentary' || !text || parts.at(-1) === text) continue;
-    if (event.phase === 'final_answer') parts = [];
-    parts.push(text);
+    if (event.phase === 'commentary' || !text) continue;
+    if (event.phase === 'final_answer' && !final) {
+      parts = [];
+      final = true;
+    }
+    if (parts.at(-1) !== text) parts.push(text);
   }
   const answer = parts.join('\n\n');
   const marked = markedReview(answer, key);
@@ -136,10 +141,47 @@ export async function nativeReply(id, kind, key, requireComplete = false) {
   } catch { return ''; }
 }
 
-// Unlike an xterm cursor marker, this offset survives redraws and alternate
-// screen switches. Keep the stream available even after a CLI clears its UI.
+// Plain logs and a last resort for unreadable recordings.
 export function terminalOutput(data) {
   return stripVTControlCharacters(data.replace(/\x1b\[(?:\d*;\d*|\d*)[Hf]/g, '\n'))
     .replace(/\r+\n?|\n/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '')
     .replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// A PTY records paint operations. Stripping the escape codes would concatenate
+// every spinner frame, partial token and in-place edit. Replay only on demand,
+// starting with a blank grid at the review boundary to exclude previous turns.
+export async function reviewOutput({ data, sizes = [] }, offset = 0) {
+  const raw = data.slice(offset);
+  if (!/[\x1b\b]|\r(?![\r\n])/.test(raw)) return withoutFooter(terminalOutput(raw));
+  const { default: xterm } = await import('@xterm/xterm');
+  const start = sizes.findLastIndex(([at]) => at <= offset);
+  const [, cols, rows] = sizes[start] || [0, 100, 30];
+  const term = new xterm.Terminal({
+    allowProposedApi: true, disableStdin: true, scrollback: 10000,
+    cols: Math.min(cols, 1000), rows: Math.min(rows, 500),
+  });
+  try {
+    preserveHistory(term, () => true);
+    // Some CLIs erase the last page just before leaving full-screen mode.
+    // Retain one page, never a stack of intermediate repaints.
+    let erased = '';
+    const b = term.buffer.normal;
+    term.parser.registerCsiHandler({ final: 'J' }, ([mode]) => {
+      if (mode === 2 || (mode === 0 && !b.cursorX && !b.cursorY)) {
+        erased = linesOf(b, b.baseY) || erased;
+      }
+      return false;
+    });
+    const write = (chunk) => chunk && new Promise(done => term.write(chunk, done));
+    for (const [at, width, height] of sizes.slice(start + 1)) {
+      await write(data.slice(offset, at));
+      term.resize(Math.min(width, 1000), Math.min(height, 500));
+      offset = at;
+    }
+    await write(data.slice(offset));
+    const text = erased && !withoutFooter(linesOf(b, b.baseY))
+      ? linesOf(b, 0, b.baseY) + '\n' + erased : linesOf(b);
+    return withoutFooter(text).trim();
+  } finally { term.dispose(); }
 }

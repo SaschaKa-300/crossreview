@@ -1187,10 +1187,9 @@ async function sendFeedback({ only, forcePreview = false } = {}) {
       const result = st[id] || {};
       const exact = terminalReview(id, key) || result.text;
       if (!exact && result.ready && !result.reply) continue; // Explicit review file.
-      const screen = pane?.shellOnly ? '' : grabTerminalText(id);
-      const output = result.output || result.reply || exact || screen;
-      const reply = result.reply || exact || markedReview(output, key) ||
-        finalReply(result.scoped ? output : screen || output) || output;
+      const output = result.output || result.reply || exact ||
+        (result.scoped || pane?.shellOnly ? '' : grabTerminalText(id));
+      const reply = result.reply || exact || markedReview(output, key) || finalReply(output) || output;
       if (!exact) forcePreview = true;
       overrides[id] = reply;
       choices.push({ id, output, reply });
