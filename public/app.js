@@ -392,9 +392,10 @@ function buildPanes() {
     });
     // Pictures (a screenshot, an image copied in a browser) and files copied in Finder/Explorer.
     el.addEventListener('paste', (e) => {
-      const files = [...(e.clipboardData?.items || [])].filter((i) => i.kind === 'file').map((i) => i.getAsFile()).filter(Boolean);
+      const files = [...(e.clipboardData?.files || [])];
       if (!files.length) return;
-      if (message.el.contains(e.target) && e.clipboardData.getData('text/plain')) return;
+      // Screenshots and copied images can also include a text fallback.
+      pane.composing = message.el.contains(e.target);
       e.preventDefault();
       e.stopPropagation();
       attachFiles(agent.id, files);
@@ -510,13 +511,7 @@ function insertPath(agentId, absPath) {
   toast(`→ ${agent.name}: ${text.trim()}`);
 }
 
-/** Save pasted/dropped files on the server and paste their paths into the agent, like a terminal does. */
-async function attachFiles(agentId, files) {
-  const pane = S.panes[agentId];
-  const box = pane?.composing && pane.composer;
-  if (!box && !canInsert(agentId)) return;
-  const agent = S.agents.find((a) => a.id === agentId);
-  const id = termId(agentId);
+async function saveAttachments(id, files) {
   const paths = [];
   for (const f of files) {
     try {
@@ -528,14 +523,30 @@ async function attachFiles(agentId, files) {
       paths.push(/\s/.test(j.path) ? `"${j.path}"` : j.path);
     } catch (e) { toast(`Could not attach ${f.name || 'the picture'}: ${e.message}`, 'err'); }
   }
-  if (!paths.length) return;
-  if (paneFor(id) !== pane) return toast('The active thread changed. Attach the files again in the intended thread.', 'err');
-  const text = `${paths.join(' ')} `;
-  if (box) return box.insert(text);
+  return paths;
+}
+
+/** Route paths to the same draft or terminal that received the drop or paste. */
+async function attachFiles(agentId, files) {
+  const pane = S.panes[agentId];
+  const id = termId(agentId);
+  const shell = !!pane?.shellOnly;
+  const save = async () => {
+    const paths = await saveAttachments(id, files);
+    if (paneFor(id) !== pane || shell !== !!pane.shellOnly) {
+      toast('Pane changed. Attach the files again in the intended pane.', 'err');
+      return [];
+    }
+    return paths;
+  };
+  if (pane?.composing) return pane.composer.attach(save);
   if (!canInsert(agentId)) return;
+  const paths = await save();
+  if (!paths.length || !canInsert(agentId)) return;
+  const text = `${paths.join(' ')} `;
   send({ type: 'input', id, data: `\x1b[200~${text}\x1b[201~` });
   setActive(agentId);
-  toast(`→ ${agent?.name || agentId}: ${paths.length === 1 ? 'file attached' : `${paths.length} files attached`}`);
+  toast(`→ ${pane.agent.name}: ${paths.length === 1 ? 'file attached' : `${paths.length} files attached`}`);
 }
 
 function renderRoles() {

@@ -15,7 +15,8 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   or focus a logo and press Shift + Left or Right. Pins are saved in this browser.
 - **Commands.** Press `Ctrl+K` (`⌘K` on Mac) to switch repos, search files or threads, focus an agent or run a command.
 - **Draft messages.** Type or paste into the box below a terminal. Press **Enter** to send, **Shift+Enter**
-  for a new line, or click the send arrow. File paths and attachments go into the draft while you're composing.
+  for a new line, or click the send arrow. Drop an image into the box or paste a screenshot with **Ctrl+V**
+  (**⌘V** on Mac). Its local path appears in the draft and stays editable until you send.
   Drafts stay separate for each thread and pane until you send them or reload the page. You can still type directly
   into the terminal for shortcuts, permissions and interactive prompts.
 - **Layout.** Drag headers to reorder panes and dividers to resize them. Double-click a header to focus or restore.

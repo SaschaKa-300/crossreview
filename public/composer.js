@@ -13,6 +13,7 @@ export function composer({ h, id, name, activate, submit, toast }) {
   const button = h('button', { type: 'button', title: 'Send (Enter)', onclick: send }, icon('send', 16));
   const el = h('div', { class: 'composer' }, box, button);
   let key, draft;
+  let uploading = 0;
 
   function mode(shell) {
     const next = shell ? id + '|shell' : id;
@@ -31,7 +32,7 @@ export function composer({ h, id, name, activate, submit, toast }) {
   function refresh() {
     if (box.value !== draft.text) box.value = draft.text;
     box.readOnly = !!draft.sending;
-    button.disabled = box.readOnly || !box.value.trim();
+    button.disabled = box.readOnly || uploading > 0 || !box.value.trim();
     if (!CSS.supports('field-sizing', 'content')) {
       box.style.height = 'auto';
       box.style.height = Math.min(152, box.scrollHeight) + 'px';
@@ -46,6 +47,7 @@ export function composer({ h, id, name, activate, submit, toast }) {
   }
 
   async function send() {
+    if (uploading) return toast('Wait for the attachment to finish.');
     if (button.disabled) return;
     const current = draft, target = key;
     current.sending = true;
@@ -63,6 +65,15 @@ export function composer({ h, id, name, activate, submit, toast }) {
     }
   }
 
+  function insert(text, focus = true) {
+    if (box.readOnly) return toast('Wait for the message to send.', 'err');
+    const { selectionStart: start, selectionEnd: end } = box;
+    if (start && /\S/.test(box.value[start - 1])) text = ' ' + text;
+    box.setRangeText(text, start, end, 'end');
+    update();
+    if (focus) box.focus();
+  }
+
   box.onfocus = activate;
   box.oninput = update;
   box.onkeydown = e => {
@@ -72,12 +83,20 @@ export function composer({ h, id, name, activate, submit, toast }) {
   };
   mode(false);
   return {
-    el, box, mode,
-    insert(text) {
+    el, box, mode, insert,
+    async attach(save) {
       if (box.readOnly) return toast('Wait for the message to send.', 'err');
-      box.setRangeText(text, box.selectionStart, box.selectionEnd, 'end');
-      update();
+      // Focus on drop, never steal focus back after a slow upload.
       box.focus();
+      uploading++;
+      refresh();
+      try {
+        const paths = await save();
+        if (paths.length) insert(paths.join(' ') + ' ', false);
+      } finally {
+        uploading--;
+        refresh();
+      }
     },
     dispose() { delete draft.refresh; },
   };
