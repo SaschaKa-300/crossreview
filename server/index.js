@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { loadConfig, mergeConfig, saveConfig, resolveRepos, expandHome, CONFIG_PATH, CONFIG_DIR, DEFAULT_PROMPTS, AGENT_PRESETS, activeAgents } from './config.js';
-import { createFile, readFileView, saveFile } from './files.js';
+import { createFile, mediaFile, readFileView, saveFile } from './files.js';
 import { Changes } from './changes.js';
 import { currentReview, markedReview } from '../public/review-text.js';
 import { antigravityReply, nativeReply, reviewOutput, terminalOutput } from './replies.js';
@@ -223,6 +223,7 @@ app.use('/api/attachment', express.raw({ type: () => true, limit: '50mb' }));
 app.use(express.json({ limit: '5mb' }));
 app.use(express.static(path.join(ROOT, 'public')));
 app.use('/vendor/dompurify', express.static(path.join(ROOT, 'node_modules/dompurify/dist')));
+app.use('/vendor/magick', express.static(path.join(ROOT, 'node_modules/@imagemagick/magick-wasm/dist')));
 app.use('/vendor/xterm', express.static(path.join(ROOT, 'node_modules/@xterm/xterm')));
 app.use('/vendor/addon-fit', express.static(path.join(ROOT, 'node_modules/@xterm/addon-fit')));
 app.use('/vendor/addon-web-links', express.static(path.join(ROOT, 'node_modules/@xterm/addon-web-links')));
@@ -409,6 +410,24 @@ app.post('/api/reveal', wrap(async (req, res) => {
 
 app.get('/api/file', wrap(async (req, res) => {
   res.json(await readFileView(req.query.path, allowedRoots(), req.query.preview === '1'));
+}));
+app.get('/api/file/media', wrap(async (req, res) => {
+  const file = req.query.path;
+  const { actual, mime } = await mediaFile(file, allowedRoots());
+  res.set({
+    'Content-Type': mime,
+    'X-Content-Type-Options': 'nosniff',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'Cache-Control': 'private, no-store',
+    'Referrer-Policy': 'no-referrer',
+    'Content-Disposition': "inline; filename*=UTF-8''" + encodeURIComponent(path.basename(file)).replaceAll("'", '%27'),
+    // SVG must remain inert even if the image URL is opened directly.
+    'Content-Security-Policy': mime === 'application/pdf' ? "frame-ancestors 'self'" :
+      "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'",
+  });
+  if (/\.svgz$/i.test(file)) res.set('Content-Encoding', 'gzip');
+  // sendFile streams byte ranges for the built-in PDF viewer.
+  res.sendFile(actual, { dotfiles: 'allow', cacheControl: false });
 }));
 app.post('/api/file', wrap(async (req, res) => {
   res.status(201).json(await createFile(req.body, allowedRoots()));

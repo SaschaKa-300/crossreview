@@ -278,6 +278,28 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     await assert.rejects(api('PUT', '/api/file', { path: empty.path, revision: empty.revision, content: 'stale' }), /changed on disk/);
     await assert.rejects(api('POST', '/api/file', { directory: r.path, name: 'new notes.md' }), /already in use/);
 
+    // The browser streams the media separately, including partial PDF requests.
+    const media = (name) => base + '/api/file/media?path=' + encodeURIComponent(path.join(repo, name));
+    const pdf = 'Report #1 ü.pdf';
+    fs.writeFileSync(path.join(repo, pdf), '%PDF-1.7\n%%EOF\n');
+    const range = await fetch(media(pdf), { headers: { Range: 'bytes=0-4' } });
+    assert.equal(range.status, 206);
+    assert.equal(range.headers.get('content-type'), 'application/pdf');
+    assert.equal(await range.text(), '%PDF-');
+    const vector = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+    fs.writeFileSync(path.join(repo, 'logo.svg'), vector);
+    const svg = await fetch(media('logo.svg'));
+    assert.equal(svg.headers.get('content-type'), 'image/svg+xml');
+    assert.match(svg.headers.get('content-security-policy'), /sandbox; default-src 'none'/);
+    assert.equal(svg.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(await svg.text(), vector);
+    assert.equal((await fetch(media('login.js'))).status, 400);
+    assert.equal((await fetch(media(pdf), { headers: { Origin: 'https://example.org' } })).status, 403);
+    const decoder = await fetch(base + '/vendor/magick/x86/magick.wasm', { headers: { Range: 'bytes=0-3' } });
+    assert.equal(decoder.status, 206);
+    assert.equal(decoder.headers.get('content-type'), 'application/wasm');
+    assert.equal(await decoder.text(), '\0asm');
+
     // An explicit plain shell must never receive review text as executable input.
     await api('POST', '/api/terminal/restart', { id, shellOnly: true });
     await assert.rejects(api('POST', `/api/loop/feedback?t=${thread.id}`, { text: 'comments' }), /Start Fake/);

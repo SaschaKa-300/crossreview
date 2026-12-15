@@ -874,6 +874,45 @@ test('Reveal selects files without opening them or passing their names to a shel
   assert.deepEqual(calls[4], ['xdg-open', [home]]);
 });
 
+test('media previews bypass the text limit, retain SVG editing and check workspace boundaries', async () => {
+  const { mediaFile, readFileView, saveFile } = await import('../server/files.js');
+  const { binaryMedia, mediaType } = await import('../public/media-formats.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-media-'));
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(repo);
+  const pdf = path.join(repo, 'A #1 ü.PDF');
+  fs.writeFileSync(pdf, '%PDF-1.7\n');
+  fs.truncateSync(pdf, 3 * 1024 * 1024);
+  const data = await readFileView(pdf, [repo], true);
+  assert.equal(data.media.mime, 'application/pdf');
+  assert.equal(data.content, undefined);
+  assert.equal(data.revision, undefined);
+  assert.equal(data.truncated, false);
+  assert.equal(data.size, 3 * 1024 * 1024);
+  for (const ext of ['PNG', 'jpeg', 'jfif', 'gif', 'webp', 'AVIF', 'bmp', 'ico', 'svgz', 'heic', 'tif', 'psd', 'jp2', 'dng']) {
+    assert.ok(binaryMedia('C:\\Folder.Name\\image.' + ext));
+  }
+  assert.equal(mediaType('large.TIF').format, 'TIFF');
+  assert.equal(mediaType('app.png.js'), undefined);
+  const svg = path.join(repo, 'image.SvG');
+  fs.writeFileSync(svg, '<svg/>');
+  const source = await readFileView(svg, [repo], true);
+  assert.equal(source.media.mime, 'image/svg+xml');
+  assert.equal(binaryMedia(svg), false);
+  assert.equal(source.content, '<svg/>');
+  const saved = await saveFile({ ...source, content: '<svg width="200"/>' }, [repo]);
+  assert.equal(saved.media.mime, 'image/svg+xml');
+  const unknown = path.join(repo, 'file.bin');
+  fs.writeFileSync(unknown, Buffer.from([0, 1, 2]));
+  assert.equal((await readFileView(unknown, [repo], true)).binary, true);
+  await assert.rejects(mediaFile(unknown, [repo]), /PDF or image/);
+  fs.symlinkSync(root, path.join(repo, 'jump'), 'junction');
+  fs.writeFileSync(path.join(root, 'outside.png'), '');
+  const outside = path.join(repo, 'jump', 'outside.png');
+  await assert.rejects(mediaFile(outside, [repo]), /outside workspace/);
+  await assert.rejects(readFileView(outside, [repo], true), /outside workspace/);
+});
+
 test('file editing preserves UTF-8, BOM and Windows line endings and rejects stale versions', async () => {
   const { readFileView, saveFile } = await import('../server/files.js');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-edit-'));

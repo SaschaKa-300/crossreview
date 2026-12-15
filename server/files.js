@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { isInside } from './git.js';
 import { preview } from './preview.js';
+import { mediaType } from '../public/media-formats.js';
 
 const limit = 2 * 1024 * 1024;
 const saving = new Set();
@@ -29,6 +30,7 @@ function info(file, bytes, size, render, editable) {
   const truncated = size > limit;
   const content = binary ? '' : bytes.toString('utf8').replace(/^\uFEFF/, '');
   const result = { path: file, size, binary, truncated, content };
+  if (render && /\.svg$/i.test(file) && size) result.media = mediaType(file);
   if (!binary && !truncated && isUtf8(bytes)) {
     if (editable) result.revision = revision(bytes);
     if (render) {
@@ -42,6 +44,12 @@ export async function readFileView(file, roots, render) {
   const actual = await checkedPath(file, roots);
   const stat = await fs.stat(actual);
   if (!stat.isFile()) throw new Error('Expected a regular file');
+  // Keep the text editor for SVG source. Other media never go through
+  // UTF-8 conversion, the text size limit, base64 or the JSON response.
+  const media = render && mediaType(file);
+  if (media && (!/\.svg$/i.test(file) || stat.size > limit)) {
+    return { path: file, size: stat.size, binary: true, truncated: false, media };
+  }
   const fd = await fs.open(actual, 'r');
   try {
     const data = Buffer.alloc(Math.min(limit, stat.size));
@@ -49,6 +57,13 @@ export async function readFileView(file, roots, render) {
     const editable = bytesRead === stat.size && !(await fs.lstat(file)).isSymbolicLink();
     return info(file, data.subarray(0, bytesRead), stat.size, render, editable);
   } finally { await fd.close(); }
+}
+
+export async function mediaFile(file, roots) {
+  const actual = await checkedPath(file, roots);
+  const type = mediaType(file);
+  if (!type || !(await fs.stat(actual)).isFile()) throw new Error('Expected a PDF or image file.');
+  return { actual, ...type };
 }
 
 export async function createFile({ directory, name }, roots) {

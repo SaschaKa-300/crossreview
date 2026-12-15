@@ -272,6 +272,17 @@ body.tinted #topbar { background: linear-gradient(100deg, color-mix(in srgb, var
 .code .l.meta .t { color: var(--muted); }
 #viewer-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #viewer-body > iframe { display: block; width: 100%; height: 100%; border: 0; }
+.image-view { display: flex; flex-direction: column; height: 100%; background: var(--bg); }
+.image-view .empty { margin: auto; }
+.image-viewport { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.image-canvas { display: flex; width: max-content; min-width: 100%; min-height: 100%; padding: 16px; }
+.image-canvas img { display: block; margin: auto; flex: none; user-select: none;
+  background: repeating-conic-gradient(#8882 0 25%, transparent 0 50%) 0 0 / 16px 16px var(--bg2); }
+.image-tools { display: flex; align-items: center; justify-content: center; gap: 4px; padding: 4px;
+  border-top: 1px solid var(--line); background: var(--bg2); color: var(--muted); }
+.image-tools span { margin-right: 10px; }
+.image-tools .image-percent { min-width: 54px; }
+.image-tools [aria-pressed=true] { color: var(--accent); background: var(--bg3); }
 
 /* Modal */
 #modal { border: 1px solid #394150; border-radius: 12px; padding: 0; background: var(--bg2); color: var(--text); width: min(560px, 94vw); box-shadow: 0 20px 60px #000a; }

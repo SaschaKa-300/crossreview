@@ -23,6 +23,7 @@ const paths = {
   right: 'M9 6L15 12L9 18',
   edit: 'M4 16L16 4Q18 2 20 4Q22 6 20 8L8 20L3 21ZM14 6L18 10',
   plus: 'M5 12H19M12 5V19',
+  minus: 'M5 12H19',
   close: 'M6 6L18 18M6 18L18 6',
   check: 'M4 12L9 17L20 6',
   search: 'M17.5 10.5A7 7 0 1 0 3.5 10.5A7 7 0 1 0 17.5 10.5M16 16L21 21',

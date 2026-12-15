@@ -25,6 +25,9 @@ fs.rmSync(path.join(app, 'scripts/build-portable.mjs'), { force: true });
 // Production dependencies only, without install scripts (no compiler needed, prebuilt binaries are in the package).
 execSync('npm ci --omit=dev --ignore-scripts --no-audit --no-fund', { cwd: app, stdio: 'inherit' });
 
+// Both browser architectures use the same wasm32 image decoder.
+fs.rmSync(path.join(app, 'node_modules/@imagemagick/magick-wasm/dist/x64'), { recursive: true, force: true });
+
 // Keep only the Windows binaries of node-pty for this architecture.
 const pty = path.join(app, 'node_modules/node-pty');
 for (const d of ['build', 'deps', 'src', 'third_party', 'scripts', 'node-addon-api']) fs.rmSync(path.join(pty, d), { recursive: true, force: true });

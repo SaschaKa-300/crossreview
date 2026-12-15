@@ -3,6 +3,8 @@ import { currentReview, markedReview, finalReply } from './review-text.js';
 import DOMPurify from '/vendor/dompurify/purify.es.mjs';
 import { workspace } from './layout.js';
 import { sourceView } from './source.js';
+import { binaryMedia } from './media-formats.js';
+import { mediaView } from './media-view.js';
 import { repoPins } from './repo-pins.js';
 import { palette } from './palette.js';
 import { attention } from './attention.js';
@@ -580,7 +582,7 @@ function fileMenu(event, path, { create, edit = true } = {}) {
   event.preventDefault();
   const label = S.windows ? 'Reveal in Explorer' : S.platform === 'darwin' ? 'Reveal in Finder' : 'Reveal in File Manager';
   layout.popup(event, [
-    create ? ['New file…', create] : edit && ['Edit file', () => viewFile(path, null, true)],
+    create ? ['New file…', create] : edit && !binaryMedia(path) && ['Edit file', () => viewFile(path, null, true)],
     [label, async () => {
       try { await api('POST', '/api/reveal', { path }); }
       catch (e) { toast(e.message, 'err'); }
@@ -743,11 +745,12 @@ function renderChanges() {
         for (const f of r.files.slice(shown, shown + 150)) {
           shown++;
           const abs = joinPath(r.path, f.path);
+          const preview = f.status !== 'D' && binaryMedia(abs);
           rows.append(h('div', {
-            class: 'file-row', title: `${f.path}\nClick: view diff · Alt-click: insert path · drag onto an agent`, draggable: true,
+            class: 'file-row', title: `${f.path}\nClick: ${preview ? 'preview file' : 'view diff'} · Alt-click: insert path · drag onto an agent`, draggable: true,
             ondragstart: (e) => { e.dataTransfer.setData('text/x-aw-path', abs); e.dataTransfer.setData('text/plain', abs); },
             oncontextmenu: (e) => fileMenu(e, abs, { edit: f.status !== 'D' }),
-            onclick: (e) => (e.altKey ? insertPath(S.activeId, abs) : viewDiff(r, f)),
+            onclick: (e) => (e.altKey ? insertPath(S.activeId, abs) : preview ? viewFile(abs) : viewDiff(r, f)),
           },
           h('span', { class: `st st-${f.status}` }, f.status === '?' ? 'U' : f.status),
           h('span', { class: 'fp' }, h('bdi', {}, f.path)),
@@ -833,10 +836,14 @@ function closeViewer() {
 
 function showFile(file, heading, edit = false) {
   const path = file.path;
-  const title = () => (heading || `${tilde(path)}  ·  ${(file.size / 1024).toFixed(1)} KB`) + (file.truncated ? ' (truncated)' : '');
-  if (file.binary) return openViewer(title(), h('div', { class: 'empty' }, 'Binary file'), path);
-  let preview = !!file.preview;
-  const read = () => preview ? previewFrame(file.preview) : sourceView(h, file.content, false);
+  const size = () => file.size >= 1048576 ? (file.size / 1048576).toFixed(1) + ' MB' : (file.size / 1024).toFixed(1) + ' KB';
+  const title = () => (heading || `${tilde(path)}  ·  ${size()}`) + (file.truncated ? ' (truncated)' : '');
+  if (file.binary) return openViewer(title(), file.media ? mediaView(h, file) : h('div', { class: 'empty' }, 'Binary file'), path);
+  let preview = !!(file.preview || file.media);
+  const read = () => {
+    if (!preview) return sourceView(h, file.content, false);
+    return file.media ? mediaView(h, file) : previewFrame(file.preview);
+  };
   if (!openViewer(title(), edit ? sourceView(h, file.content, true) : read(), path)) return;
   const tools = $('#viewer-tools');
   const insert = $('#viewer-insert');
@@ -844,7 +851,7 @@ function showFile(file, heading, edit = false) {
   function controls() {
     tools.replaceChildren();
     insert.classList.remove('hidden');
-    if (file.preview) tools.append(h('button', { id: 'viewer-toggle', class: 'ghost small', onclick: () => {
+    if (file.preview || file.media) tools.append(h('button', { id: 'viewer-toggle', class: 'ghost small', onclick: () => {
       preview = !preview;
       controls();
       showContent(read());
@@ -894,7 +901,7 @@ function showFile(file, heading, edit = false) {
       try {
         file = await api('PUT', '/api/file', { path, content, revision: file.revision });
         baseline = content;
-        preview = !!file.preview && preview;
+        preview = !!(file.preview || file.media) && preview;
         $('#viewer-title').title = title();
         watchChanges(true);
         toast('Saved.', 'ok');

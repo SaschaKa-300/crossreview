@@ -58,6 +58,11 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   Editing supports regular UTF-8 text files up to 2 MB. If another editor or agent changes the file, the save stops and your draft stays open.
   Markdown and HTML render automatically. **Source** shows the original file. Previews support inline CSS and embedded
   raster images. Scripts, linked assets and external navigation are disabled.
+- **PDFs and images.** PDFs use the browser’s built-in PDF viewer. Click an image to zoom, use **Fit** to
+  restore the view or click the percentage for actual size. SVG retains **Source** and **Edit**.
+  Common images such as PNG, JPEG, GIF, WebP, AVIF, BMP and ICO display directly. A local decoder loads
+  on demand for HEIC, TIFF, PSD, JPEG XL, JPEG 2000, TGA, many camera RAW formats and more. It previews
+  one frame, accepts files up to 96 MB and releases its working memory after conversion.
 - **Changes per repo.** Lists every file that differs from what you last pushed (uncommitted edits *and* local commits),
   with +/- counts. Crossreview watches the current repo while the window is visible. Choose **Show other repositories**
   in Changes to include the rest. Click a file to open its diff.
