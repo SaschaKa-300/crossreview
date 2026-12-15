@@ -97,10 +97,11 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     assert.equal(thread.dev, null);
     const id = `${thread.id}|fake`;
     sock = new WebSocket(`ws://127.0.0.1:${port}/ws`, { origin: base });
-    let out = '', instance;
+    let out = '', instance, continuation;
     sock.on('message', (m) => {
       const x = JSON.parse(m);
       if (x.type === 'replay' && x.id === id) instance = x.instance;
+      if (x.type === 'replay' && x.continued) continuation = x;
       if (x.type === 'output' || x.data) out += x.data || '';
     });
     await new Promise((res, rej) => { sock.on('open', res); sock.on('error', rej); });
@@ -117,7 +118,17 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     await message('please fix the login bug');
     await until(() => out.includes('you said: please fix the login bug'), 10000, 'composer submission');
     assert.equal((await api('GET', '/api/threads/' + thread.id)).dev, 'fake');
+    // Switch away before the PTY echoes the next edit, then resume at the
+    // exact stream offset. Exercise the real transport and ConPTY on Windows.
     sock.send(JSON.stringify({ type: 'input', id, data: 'unfinished' }));
+    sock.send(JSON.stringify({ type: 'detach' }));
+    const agentOutput = () => api('GET', `/api/terminal/output?t=${thread.id}&agent=fake`);
+    await until(async () => (await agentOutput()).data.includes('unfinished'), 10000, 'background edit');
+    const offset = out.length;
+    sock.send(JSON.stringify({ type: 'attach', id, cols: 100, rows: 30, resume: { instance, offset } }));
+    await until(() => continuation, 5000, 'incremental replay');
+    assert.equal(continuation.total, offset + continuation.data.length);
+    assert.ok(!continuation.data.includes('FAKE READY'));
     await until(() => out.includes('unfinished'), 10000, 'direct terminal draft');
     await assert.rejects(message('keep separate'), /Finish or clear/);
     sock.send(JSON.stringify({ type: 'input', id, data: '\r' }));

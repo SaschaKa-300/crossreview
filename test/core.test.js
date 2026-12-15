@@ -581,6 +581,60 @@ test('terminal transcripts preserve grid boundaries across restarts and scrollba
   assert.deepEqual(replaySizes(t), [[0, 70, 35]]);
 });
 
+test('reattaching to a live terminal resumes inside a redraw and preserves markers and grid changes', async () => {
+  const { TerminalManager } = await import('../server/pty.js');
+  const manager = new TerminalManager();
+  clearInterval(manager.flusher);
+  const id = 'thread|agent', instance = 'live';
+  const before = 'stale tail\x1b[', missed = '2KOutput 🧪\r\n';
+  const offset = 500000;
+  const term = { id, instance, clients: new Set(), total: offset + missed.length, buffer: before + missed,
+    sizes: [[0, 65, 31], [offset + 2, 70, 32]], mark: offset + 3 };
+  manager.terms.set(id, term);
+  let frame;
+  const socket = { send: msg => { frame = JSON.parse(msg); } };
+  function resume(pos, processId = instance) {
+    manager.detach(socket);
+    manager.attach(id, socket, undefined, { instance: processId, offset: pos });
+    return frame;
+  }
+  const delta = resume(offset);
+  assert.equal(delta.continued, true);
+  assert.equal(delta.data, missed);
+  assert.equal(delta.markOffset, 3);
+  assert.deepEqual(delta.sizes, [[0, 65, 31], [2, 70, 32]]);
+  assert.equal(resume(term.total).data, '');
+  assert.equal(frame.markOffset, null);
+  for (const invalid of [resume(offset, 'old'), resume(0), resume(term.total + 1), resume(offset + 0.5)]) {
+    assert.equal(invalid.continued, false);
+    assert.equal(invalid.data, term.buffer);
+  }
+});
+
+test('recent live panes are bounded by count and scrollback, released on close and isolated by agent', async () => {
+  const { recentPanes } = await import('../public/terminal-view.js');
+  const cache = recentPanes(), agent = { id: 'dev' };
+  const pane = (n, lines = 40) => ({
+    id: n + '|dev', instance: 'live', offset: 1, agent, observer: { disconnect() {} },
+    term: { cols: 150, options: {}, buffer: { normal: { length: lines }, alternate: { length: 0 } } },
+    dispose() { this.disposed = true; },
+  });
+  const panes = Array.from({ length: 9 }, (_, i) => pane(i));
+  panes.forEach(p => cache.put(p));
+  assert.equal(panes.filter(p => !p.disposed).length, 6);
+  assert.equal(cache.take(panes[0].id, agent), undefined);
+  assert.equal(cache.take(panes[6].id, { ...agent, command: 'changed' }), undefined);
+  assert.ok(panes[6].disposed);
+  cache.forget('7');
+  assert.ok(panes[7].disposed);
+  assert.equal(cache.take(panes[8].id, agent), panes[8]);
+  const large = pane(10, 10000);
+  cache.put(large);
+  cache.put(pane(11, 10000));
+  assert.ok(large.disposed);
+  cache.forget('11');
+});
+
 test('Antigravity history keeps full-screen replies and survives a redraw without changing live modes', async (t) => {
   const { default: xterm } = await import('@xterm/xterm');
   const { preserveHistory, linesOf } = await import('../public/terminal-view.js');
@@ -657,6 +711,38 @@ test('terminal replay reuses only measured grids and mounts before live writes',
   palette.replay({ data: '\x1b]11;#000000\x07', sizes: [[0, 86, 25]] });
   assert.equal(palette.calls[0], 'mount');
   palette.dispose();
+});
+
+test('switching mid-escape keeps the full-screen buffer and orders catch-up before new output', async t => {
+  const { default: xterm } = await import('@xterm/xterm');
+  const { bindTerminal } = await import('../public/terminal-view.js');
+  globalThis.document = { hidden: false };
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  t.after(() => {
+    p.dispose();
+    delete globalThis.document;
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.cancelAnimationFrame;
+  });
+  const term = new xterm.Terminal({ allowProposedApi: true, cols: 65, rows: 31 });
+  const p = { term, mount() {}, observer: { disconnect() {} },
+    fit: { proposeDimensions: () => ({ cols: 65, rows: 31 }), fit() {} } };
+  bindTerminal(p, 'switch', { clientWidth: 800, clientHeight: 450, addEventListener() {} }, {});
+  const sizes = [[0, 65, 31]];
+  await new Promise(done => p.replay({ data: '\x1b[?1049h\x1b[?2004h\x1b[HStill working', sizes }, done));
+  p.write('\x1b[15;1HProgress\x1b[');
+  const resumed = new Promise(done => p.replay({ continued: true, data: '2K\rNext ', sizes }, done));
+  p.write('step');
+  await resumed;
+  await new Promise(done => term.write('', done));
+  assert.equal(term.buffer.active.type, 'alternate');
+  assert.equal(term.modes.bracketedPasteMode, true);
+  assert.equal(term.buffer.active.getLine(0).translateToString(true), 'Still working');
+  assert.equal(term.buffer.active.getLine(14).translateToString(true), 'Next step');
+  await new Promise(done => p.replay({ data: 'Replacement', sizes }, done));
+  assert.equal(term.buffer.active.type, 'normal');
+  assert.equal(term.buffer.active.getLine(0).translateToString(true), 'Replacement');
 });
 
 test('terminal recovery waits for queued output, coalesces redraws and skips hidden panes', async (t) => {

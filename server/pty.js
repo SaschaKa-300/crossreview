@@ -142,7 +142,7 @@ export class TerminalManager {
     return term;
   }
 
-  attach(id, ws, snapshot) {
+  attach(id, ws, snapshot, resume) {
     const t = this.terms.get(id);
     if (!t) return;
     this.drain(t);
@@ -150,12 +150,20 @@ export class TerminalManager {
     t.detachedAt = 0;
     // markOffset: where in the replayed output the last prompt was pasted, so the client can
     // recreate its "output since the prompt" marker after a page reload.
-    const start = t.total - t.buffer.length;
-    const markOffset = t.mark != null && t.mark >= start ? t.mark - start : null;
     const buffer = t.buffer;
+    const start = t.total - buffer.length;
+    // A cached emulator already parsed the prefix, including any incomplete
+    // escape sequence. Only continue the same process with a gap-free suffix.
+    // Offsets are JS string lengths, as in recordSize and the review marker.
+    const continued = !snapshot && !t.exited && resume?.instance === t.instance &&
+      Number.isSafeInteger(resume?.offset) && resume.offset >= start && resume.offset <= t.total &&
+      resume.offset >= t.sizes[0][0];
+    const from = continued ? resume.offset : start;
+    const markOffset = t.mark != null && t.mark >= from ? t.mark - from : null;
     const append = !!snapshot?.data && buffer.startsWith(snapshot.data);
     ws.send(JSON.stringify({ type: 'replay', id, instance: t.instance, hasOutput: !!t.hasOutput,
-      append, sizes: append ? [] : replaySizes(t), data: append ? buffer.slice(snapshot.data.length) : buffer,
+      total: t.total, continued, append, sizes: append ? [] : replaySizes(t, from),
+      data: buffer.slice(append ? snapshot.data.length : from - start),
       exited: t.exited, exitCode: t.exitCode, shellOnly: !t.command, cwd: t.cwd, markOffset }));
   }
 

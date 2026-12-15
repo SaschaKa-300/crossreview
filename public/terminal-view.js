@@ -1,7 +1,48 @@
-// Keep a small text anchor instead of retaining hidden xterm instances or
-// assuming a screen row number will still be valid after a width change.
+// Cold panes keep just a scroll anchor. A few recently viewed live panes
+// retain their exact parser and screen state without subscribing to output.
 const positions = new Map();
 const grids = new Map();
+
+export function recentPanes() {
+  const saved = new Map();
+  const maxCells = 2_500_000;
+  // xterm uses 12 bytes per cell, plus line and renderer overhead. Bound both
+  // large scrollbacks and the number of renderers, independent of thread count.
+  const cells = p => (p.term.buffer.normal.length + p.term.buffer.alternate.length) * p.term.cols;
+  const take = id => {
+    const pane = saved.get(id);
+    if (pane) {
+      saved.delete(id);
+      clearTimeout(pane.expiry);
+    }
+    return pane;
+  };
+  const discard = id => take(id)?.dispose();
+  return {
+    put(p) {
+      if (!p.instance || !Number.isSafeInteger(p.offset) || p.stopped || p.exited || p.replaying ||
+          p.closed || cells(p) > maxCells) return p.dispose();
+      p.suspended = true;
+      p.attached = false;
+      p.term.options.disableStdin = true;
+      p.observer.disconnect();
+      discard(p.id);
+      saved.set(p.id, p);
+      p.expiry = setTimeout(() => discard(p.id), 3 * 60_000);
+      while (saved.size > 6 || [...saved.values()].reduce((n, pane) => n + cells(pane), 0) > maxCells) {
+        discard(saved.keys().next().value);
+      }
+    },
+    take(id, agent) {
+      const p = take(id);
+      if (p && JSON.stringify(p.agent) !== JSON.stringify(agent)) return p.dispose();
+      return p;
+    },
+    forget(thread) {
+      for (const id of saved.keys()) if (id.startsWith(thread + '|')) discard(id);
+    },
+  };
+}
 
 function anchor(term) {
   const b = term.buffer.active;
@@ -117,6 +158,8 @@ export function bindTerminal(p, id, body, jump, readOutput) {
   let measured = false;
   p.prepare = (deferred) => {
     if (!hasLayout() || p.el.classList.contains('folded')) return;
+    // Apply missed output at its original size before fitting the new layout.
+    if (p.suspended) return fit.proposeDimensions();
     const { width, height } = body.getBoundingClientRect();
     const key = [width, height, term.options.fontFamily, term.options.fontSize, devicePixelRatio].join('/');
     const grid = grids.get(key);
@@ -136,7 +179,7 @@ export function bindTerminal(p, id, body, jump, readOutput) {
   };
   const measure = fit.fit.bind(fit);
   fit.fit = () => {
-    if (p.replaying || !hasLayout()) return;
+    if (p.suspended || p.replaying || !hasLayout()) return;
     const dims = fit.proposeDimensions();
     if (!dims || (dims.cols === term.cols && dims.rows === term.rows)) return;
     const place = anchor(term);
@@ -149,7 +192,7 @@ export function bindTerminal(p, id, body, jump, readOutput) {
   // Wait for layout and all previously queued writes, then redraw just the
   // viewport. Never force a PTY resize or replay scrollback to fix the display.
   let frame;
-  const canPaint = () => !p.disposed && !p.replaying && hasLayout();
+  const canPaint = () => !p.disposed && !p.suspended && !p.replaying && hasLayout();
   p.repaint = () => {
     if (frame !== undefined || p.disposed || p.replaying || document.hidden) return;
     frame = requestAnimationFrame(() => {
@@ -189,6 +232,7 @@ export function bindTerminal(p, id, body, jump, readOutput) {
 
   p.dispose = () => {
     p.disposed = true;
+    p.composer?.dispose();
     cancelAnimationFrame(frame);
     clearTimeout(burstTimer);
     if (!p.replaying) {
@@ -206,6 +250,7 @@ export function bindTerminal(p, id, body, jump, readOutput) {
   let pending = [], generation = 0;
   p.afterReplay = (fn) => p.replaying ? pending.push(fn) : fn();
   p.replay = (msg, done) => {
+    p.suspended = false;
     if (agy) term.options.scrollOnEraseInDisplay = !p.shellOnly;
     if (msg.append) {
       p.afterReplay(() => {
@@ -223,11 +268,10 @@ export function bindTerminal(p, id, body, jump, readOutput) {
     pending = [];
     p.replaying = true;
     const cols = term.cols, rows = term.rows;
-    if (token > 1) term.reset();
     // OSC palette changes require xterm's theme service during parsing.
     if (!term.element && /(?:\x1b\]|\x9d)(?:4|10|11|12|104|110|111|112)(?:;|\x07|\x1b|\x9c)/.test(msg.data)) p.mount();
     term.options.disableStdin = true;
-    p.marker = null;
+    if (!msg.continued) p.marker = null;
     const changes = [...(msg.sizes || [])];
     if (msg.markOffset != null) changes.push([msg.markOffset]);
     changes.sort((a, b) => a[0] - b[0]);
@@ -236,7 +280,7 @@ export function bindTerminal(p, id, body, jump, readOutput) {
       if (p.disposed || token !== generation) return;
       while (changes.length && changes[0][0] <= offset) {
         const [, width, height] = changes.shift();
-        if (width == null) p.marker = term.registerMarker(0);
+        if (width == null) { p.marker?.dispose(); p.marker = term.registerMarker(0); }
         else if (width > 1 && height > 0 && width <= 1000 && height <= 500) term.resize(width, height);
       }
       if (offset < msg.data.length) {
@@ -247,11 +291,11 @@ export function bindTerminal(p, id, body, jump, readOutput) {
       }
       p.mount();
       const target = hasLayout() && fit.proposeDimensions();
-      term.resize(target?.cols || cols, target?.rows || rows);
+      if (target) term.resize(target.cols, target.rows);
       p.replaying = false;
       term.options.disableStdin = historyOnly || !!p.exited;
-      if (term.cols !== cols || term.rows !== rows) p.resize(term);
-      const place = positions.get(id);
+      if (target && (term.cols !== cols || term.rows !== rows)) p.resize(term);
+      const place = !msg.continued && positions.get(id);
       requestAnimationFrame(() => {
         if (p.disposed || token !== generation) return;
         restore(term, place);
@@ -261,6 +305,13 @@ export function bindTerminal(p, id, body, jump, readOutput) {
       for (const fn of pending.splice(0)) fn();
       p.repaint();
     }
-    next();
+    // Flush writes already queued before switching. In particular a pending
+    // partial redraw must never land after a reset or a resize.
+    if (token === 1) next();
+    else term.write('', () => {
+      if (p.disposed || token !== generation) return;
+      if (!msg.continued) term.reset();
+      next();
+    });
   };
 }

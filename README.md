@@ -181,6 +181,11 @@ For conversations in use, it checks the saved Claude Code or Codex session for a
 Working agents, detected approval prompts, drafts, plain shells and uncertain sessions stay running. The idle
 limit is therefore a target. Use **Stop agent…** to end a process yourself, or close the thread to stop all its agents.
 
+For quick switches, the browser keeps up to six recently viewed live terminal screens for three minutes,
+with a combined limit of 2.5 million terminal cells. They receive no background output. On return, Crossreview
+fills in the missed output if the same process is running and the gap fits in its 400,000-character history.
+Otherwise it rebuilds the view from the available history.
+
 Return to a sleeping thread to resume it. A completed thread opens read-only until you choose **Reopen** or start
 a pane. The **Threads** tab loads history in pages of 40. The first search after upgrading may take longer
 while Crossreview indexes old transcripts in the background.

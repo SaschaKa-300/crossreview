@@ -22,8 +22,7 @@ export function recordSize(t) {
   if (t.sizes.length > 64) t.sizes.shift();
 }
 
-export function replaySizes(t) {
-  const first = t.total - t.buffer.length;
+export function replaySizes(t, first = t.total - t.buffer.length) {
   const start = t.sizes.findLastIndex(([offset]) => offset <= first);
   return t.sizes.slice(Math.max(start, 0)).map(([offset, cols, rows], i) => [i ? offset - first : 0, cols, rows]);
 }

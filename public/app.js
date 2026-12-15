@@ -1,4 +1,4 @@
-import { bindTerminal, linesOf, preserveHistory } from './terminal-view.js';
+import { bindTerminal, linesOf, preserveHistory, recentPanes } from './terminal-view.js';
 import { currentReview, markedReview, finalReply } from './review-text.js';
 import DOMPurify from '/vendor/dompurify/purify.es.mjs';
 import { workspace } from './layout.js';
@@ -94,10 +94,16 @@ const schedules = schedulePanel({ h, api, modal, toast, state: S });
 const layout = workspace({ $, h, S, setActive, restartPane, stopPane, toast, readOutput, sendFrom: (id) => guarded(() => sendFeedback({ only: id, forcePreview: true })) });
 const inbox = attention({ $, h, S, api, modal, toast, selectThread, setActive, agentName, schedules, basename, closeViewer });
 const termId = (agentId) => `${S.thread}|${agentId}`;
+const recent = recentPanes();
 const paneFor = (tid) => {
   const i = String(tid).lastIndexOf('|');
-  return tid.slice(0, i) === S.thread ? S.panes[tid.slice(i + 1)] : null;
+  const p = S.panes[tid.slice(i + 1)];
+  return tid.slice(0, i) === S.thread && p?.id === tid ? p : null;
 };
+function forgetPanes(thread) {
+  recent.forget(thread);
+  for (const p of Object.values(S.panes)) if (p.id.startsWith(thread + '|')) p.closed = true;
+}
 const currentRepo = () => S.repos.find((r) => r.path === S.repo) || null;
 
 // ---------------------------------------------------------------- websocket
@@ -147,6 +153,7 @@ function connect() {
         break;
       case 'stopped':
         if (pane) {
+          pane.suspended = false;
           pane.stopped = true;
           pane.canStart = msg.canStart;
           pane.instance = null;
@@ -164,6 +171,7 @@ function connect() {
         if (pane) {
           pane.stopped = false;
           pane.instance = msg.instance;
+          pane.offset = msg.total;
           pane.hasOutput = msg.hasOutput;
           pane.composer.mode(msg.shellOnly);
           pane.asleep = false;
@@ -186,13 +194,14 @@ function connect() {
         break;
       case 'mark':
         // Queued behind earlier output, so the marker lands exactly where the prompt was pasted.
-        if (pane) {
+        if (pane && !pane.suspended) {
           pane.reply = null;
           pane.afterReplay(() => pane.term.write('', () => { pane.marker?.dispose(); pane.marker = pane.term.registerMarker(0); }));
         }
         break;
       case 'output':
-        if (pane) {
+        if (pane && !pane.suspended) {
+          pane.offset += msg.data.length;
           pane.hasOutput = msg.hasOutput;
           pane.write(msg.data);
           if (S.loop?.phase === 'reviewing' && S.loop.reviewers.includes(pane.agent.id)) checkReplies();
@@ -203,6 +212,7 @@ function connect() {
         break;
       case 'thread': {
         const t = msg.thread;
+        if (t.archived) forgetPanes(t.id);
         if (t.id === S.thread) {
           const changeDev = S.loop?.dev !== t.dev;
           S.loop = t;
@@ -220,6 +230,7 @@ function connect() {
         break;
       }
       case 'thread-deleted':
+        forgetPanes(msg.id);
         forgetDrafts(msg.id);
         S.threads = S.threads.filter((t) => t.id !== msg.id);
         if (msg.id === S.thread) { S.thread = null; if (S.threads[0]) selectThread(S.threads[0].id); else newThread(); }
@@ -240,6 +251,11 @@ function connect() {
     }
   };
   ws.onclose = () => {
+    for (const p of Object.values(S.panes)) {
+      if (!p.instance || p.replaying || p.exited) continue;
+      p.suspended = true;
+      p.term.options.disableStdin = true;
+    }
     $('#connection').classList.remove('online');
     $('#connection').textContent = 'Reconnecting…';
     setTimeout(connect, 1200);
@@ -268,10 +284,13 @@ function showExit(pane, msg) {
 
 function buildPanes() {
   const wrap = $('#panes');
-  for (const p of Object.values(S.panes)) {
-    p.composer.dispose();
-    p.dispose();
-  }
+  // Claim the returning thread before the outgoing panes use the cache budget.
+  // A fast round trip can also land back on the still-mounted thread.
+  const outgoing = Object.values(S.panes);
+  const same = p => p.id === termId(p.agent.id);
+  for (const p of outgoing) if (same(p)) recent.put(p);
+  const returning = S.agents.map(agent => recent.take(termId(agent.id), agent));
+  for (const p of outgoing) if (!same(p)) recent.put(p);
   S.panes = {};
   wrap.replaceChildren();
   if (!S.agents.some((a) => a.id === S.activeId)) S.activeId = S.agents[0]?.id;
@@ -285,6 +304,12 @@ function buildPanes() {
   }
   for (const [i, agent] of S.agents.entries()) {
     const id = termId(agent.id);
+    if (returning[i]) {
+      const p = S.panes[agent.id] = returning[i];
+      wrap.append(p.el);
+      p.observer.observe($('.pane-body', p.el));
+      continue;
+    }
     const message = composer({ h, id, name: agent.name, toast,
       activate: () => { pane.composing = true; setActive(agent.id, false); },
       submit: (text) => sendMessage(pane, id, text),
@@ -352,9 +377,9 @@ function buildPanes() {
         return true;
       });
     }
-    term.onData((data) => { if (!pane.replaying && !pane.stopped) send({ type: 'input', id, data }); });
+    term.onData((data) => { if (pane.attached && !pane.suspended && !pane.replaying && !pane.stopped) send({ type: 'input', id, data }); });
     term.onResize((size) => { if (pane.attached && !pane.replaying) pane.resize(size); });
-    const pane = { term, fit, el, notice, agent, composer: message, marker: null };
+    const pane = { id, term, fit, el, notice, agent, composer: message, marker: null };
     pane.mount = () => {
       if (term.element || pane.disposed) return;
       term.open(body);
@@ -428,7 +453,7 @@ async function sendMessage(pane, id, text) {
       starting = true;
       attachPane(pane.agent.id, true);
     }
-    if (pane.instance && !pane.replaying && pane.hasOutput) break;
+    if (pane.instance && !pane.suspended && !pane.replaying && pane.hasOutput) break;
     if (Date.now() > deadline) throw new Error('Terminal is still starting. Your draft is saved.');
     await new Promise(resolve => setTimeout(resolve, 100));
   }
@@ -443,7 +468,7 @@ const reportVisible = debounce(() => {
 
 function attachPane(id, start = false) {
   const p = S.panes[id];
-  if (!p) return;
+  if (!p || p.id !== termId(id)) return;
   if (start) {
     p.el.classList.remove('missing');
     p.notice.classList.add('hidden');
@@ -452,7 +477,8 @@ function attachPane(id, start = false) {
     id !== (S.loop?.dev || S.loop?.preferredDev) && !S.loop?.sleeping?.[id]));
   const size = p.prepare(deferred);
   p.attached = true;
-  send({ type: 'attach', start, id: termId(id), ...size });
+  const resume = p.suspended && !start ? { instance: p.instance, offset: p.offset } : undefined;
+  send({ type: 'attach', start, id: p.id, ...size, resume });
 }
 
 function stopPane(id) {
@@ -490,7 +516,8 @@ function setActive(id, focus = true) {
 function toggleFocusLayout(force) { layout.focus(force); }
 
 function canInsert(id) {
-  if (S.sock?.readyState !== 1 || !S.panes[id] || S.panes[id].stopped || S.panes[id].exited) {
+  const pane = paneFor(termId(id));
+  if (S.sock?.readyState !== 1 || !pane || pane.suspended || pane.stopped || pane.exited) {
     toast('Connect or restart the pane before inserting a file.', 'err');
     return false;
   }
@@ -1850,11 +1877,16 @@ async function saveThreadTitle(id, title) {
 }
 
 const drafts = new Map();
+let threadRequest = 0;
 async function selectThread(id) {
+  const request = ++threadRequest;
   if (id === S.thread && Object.keys(S.panes).length) return;
   const requestedRepo = S.repo;
   if (S.thread && S.pendingTitle != null) await saveThreadTitle(S.thread, S.pendingTitle);
-  if (S.repo !== requestedRepo) return;
+  // Keep the visible stream intact until we know which navigation won.
+  if (request !== threadRequest || S.repo !== requestedRepo) return;
+  const thread = await api('GET', `/api/threads/${id}`);
+  if (request !== threadRequest || S.repo !== requestedRepo) return;
   if (S.thread) {
     const draft = $('#custom-line').value;
     if (draft) drafts.set(S.thread, draft); else drafts.delete(S.thread);
@@ -1863,8 +1895,6 @@ async function selectThread(id) {
   send({ type: 'detach' });
   const sameRepo = S.config && S.loop?.repo === S.repo;
   S.thread = id;
-  const thread = await api('GET', `/api/threads/${id}`);
-  if (S.thread !== id || S.repo !== requestedRepo) return;
   S.loop = thread;
   if (S.config?.startOnDemand) S.activeId = thread.dev || thread.preferredDev;
   if (S.loop.repo !== S.repo) {

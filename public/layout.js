@@ -127,6 +127,7 @@ export function workspace({ $, h, S, setActive, restartPane, stopPane, toast, re
   function bind(id) {
     const p = S.panes[id];
     const head = $('.pane-head', p.el);
+    $('.switch-agent', head)?.remove();
     if (pref.order.length > 1) {
       $('.pname', head).after(h('button', { class: 'ghost switch-agent', title: 'Switch agent',
         'aria-label': 'Switch agent', onclick: (e) => popup(e.currentTarget,
@@ -175,7 +176,7 @@ export function workspace({ $, h, S, setActive, restartPane, stopPane, toast, re
       !p.stopped && ['Restart agent', () => restartPane(id)], ['Replace with shell', () => restartPane(id, true)],
       !p.stopped && !p.exited && ['Stop agent…', () => stopPane(id)],
     ]);
-    if (pref.fonts[id]) p.term.options.fontSize = pref.fonts[id];
+    p.term.options.fontSize = pref.fonts[id] || baseFont();
   }
 
   function init() {

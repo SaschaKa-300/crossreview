@@ -960,7 +960,7 @@ async function attach(ws, msg) {
   if (msg.start && ctx.thread.phase === 'complete') term.keepVisible = true;
   if (msg.start) {
     for (const c of clients) if (c.watching?.has(msg.id)) terms.attach(msg.id, c, c === ws ? snapshot : null);
-  } else terms.attach(msg.id, ws, snapshot);
+  } else terms.attach(msg.id, ws, snapshot, msg.resume);
   terms.resize(msg.id, msg.cols, msg.rows);
 }
 
