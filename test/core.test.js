@@ -932,6 +932,29 @@ test('file editing preserves UTF-8, BOM and Windows line endings and rejects sta
   assert.deepEqual(fs.readdirSync(root), ['test.md']);
 });
 
+test('new folders accept files and subfolders, reject duplicates and stay inside the workspace', async () => {
+  const { createFolder, createFile } = await import('../server/files.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-folder-'));
+  const directory = path.join(root, 'repo');
+  fs.mkdirSync(directory);
+  const roots = [directory];
+  const name = 'Überblick & notes';
+  const folder = await createFolder({ directory, name }, roots);
+  assert.deepEqual(folder, { path: path.join(directory, name), name, dir: true });
+  const nested = await createFolder({ directory: folder.path, name: 'child' }, roots);
+  const file = await createFile({ directory: nested.path, name: 'notes.md' }, roots);
+  assert.ok(fs.statSync(file.path).isFile());
+  await assert.rejects(createFolder({ directory, name }, roots), /already in use/);
+  await assert.rejects(createFolder({ directory: nested.path, name: 'notes.md' }, roots), /already in use/);
+  const bad = ['', '  ', '.', '..', '../out', 'a/b', 'a\\b', 'C:\\temp', 'a\0b'];
+  if (process.platform === 'win32') bad.push('COM1', 'nul.txt', 'bad.', 'a:b', 'a*');
+  for (const name of bad) await assert.rejects(createFolder({ directory, name }, roots), /folder name/);
+  const link = path.join(directory, 'link');
+  fs.symlinkSync(root, link, 'junction');
+  await assert.rejects(createFolder({ directory: link, name: 'escaped' }, roots), /outside workspace/);
+  assert.equal(fs.existsSync(path.join(root, 'escaped')), false);
+});
+
 test('file creation is exclusive, limited to a child of the selected directory and cannot escape via a junction', async () => {
   const { createFile, readFileView, saveFile } = await import('../server/files.js');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aw-create-'));

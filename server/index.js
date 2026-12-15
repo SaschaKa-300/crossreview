@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { loadConfig, mergeConfig, saveConfig, resolveRepos, expandHome, CONFIG_PATH, CONFIG_DIR, DEFAULT_PROMPTS, AGENT_PRESETS, activeAgents } from './config.js';
-import { createFile, mediaFile, readFileView, saveFile } from './files.js';
+import { createFile, createFolder, mediaFile, readFileView, saveFile } from './files.js';
 import { Changes } from './changes.js';
 import { currentReview, markedReview } from '../public/review-text.js';
 import { antigravityReply, nativeReply, reviewOutput, terminalOutput } from './replies.js';
@@ -431,6 +431,9 @@ app.get('/api/file/media', wrap(async (req, res) => {
 }));
 app.post('/api/file', wrap(async (req, res) => {
   res.status(201).json(await createFile(req.body, allowedRoots()));
+}));
+app.post('/api/folder', wrap(async (req, res) => {
+  res.status(201).json(await createFolder(req.body, allowedRoots()));
 }));
 app.put('/api/file', wrap(async (req, res) => {
   res.json(await saveFile(req.body, allowedRoots()));

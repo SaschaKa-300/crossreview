@@ -53,7 +53,8 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
 - **Multi-repo file tree.** Click a file or folder to insert its path into the active agent (`@path` for Claude and
   Antigravity, a plain path for Codex), or drag it onto any agent. Alt-click or the eye button opens a read-only preview.
   Right-click a file in **Files** or **Changes** to edit it or reveal it in Explorer, Finder or your Linux file manager.
-  Choose **Edit** in the preview for a quick change. Use **+** on a folder or right-click it and choose **New file…**.
+  Choose **Edit** in the preview for a quick change. Hover over a repo or folder for the **New file** and **New folder**
+  buttons, or right-click it to find both actions.
   In source view, Ctrl+A selects just the file. Save with Ctrl+S (⌘A and ⌘S on Mac).
   Editing supports regular UTF-8 text files up to 2 MB. If another editor or agent changes the file, the save stops and your draft stays open.
   Markdown and HTML render automatically. **Source** shows the original file. Previews support inline CSS and embedded

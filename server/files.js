@@ -66,19 +66,31 @@ export async function mediaFile(file, roots) {
   return { actual, ...type };
 }
 
-export async function createFile({ directory, name }, roots) {
+async function createEntry({ directory, name }, roots, kind) {
   if (typeof name !== 'string' || !name.trim() || /[/\\\x00-\x1f]/.test(name) || name === '.' || name === '..' ||
       (process.platform === 'win32' && (/[<>:"|?*]|[. ]$/.test(name) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(name)))) {
-    throw new Error('Enter a file name without a folder path.');
+    throw new Error('Enter a ' + kind + ' name without a folder path.');
   }
   const parent = await checkedPath(directory, roots);
   try {
-    await fs.writeFile(path.join(parent, name), '', { flag: 'wx' });
+    const target = path.join(parent, name);
+    if (kind === 'folder') await fs.mkdir(target);
+    else await fs.writeFile(target, '', { flag: 'wx' });
   } catch (e) {
     if (e.code === 'EEXIST') throw new Error('That name is already in use.');
     throw e;
   }
-  return info(path.join(directory, name), Buffer.alloc(0), 0, true, true);
+  return path.join(directory, name);
+}
+
+export async function createFile(input, roots) {
+  const file = await createEntry(input, roots, 'file');
+  return info(file, Buffer.alloc(0), 0, true, true);
+}
+
+export async function createFolder(input, roots) {
+  const folder = await createEntry(input, roots, 'folder');
+  return { path: folder, name: input.name, dir: true };
 }
 
 export async function saveFile({ path: file, content, revision: expected }, roots) {

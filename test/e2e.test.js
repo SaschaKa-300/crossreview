@@ -270,6 +270,11 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     await until(() => cli.includes('RESUMED ' + session), 30000, 'exact session resume');
 
     // File writes use the same local-only API on the Windows portable build.
+    const folder = await api('POST', '/api/folder', { directory: r.path, name: 'Project notes' });
+    const tree = await api('GET', '/api/tree?path=' + encodeURIComponent(r.path));
+    assert.deepEqual(tree.find(entry => entry.name === 'Project notes'), folder);
+    assert.equal(folder.dir, true);
+    await assert.rejects(api('POST', '/api/folder', { directory: r.path, name: folder.name }), /already in use/);
     const empty = await api('POST', '/api/file', { directory: r.path, name: 'new notes.md' });
     const updated = await api('PUT', '/api/file', { path: empty.path, revision: empty.revision, content: '# New notes\n' });
     const opened = await api('GET', '/api/file?preview=1&path=' + encodeURIComponent(empty.path));

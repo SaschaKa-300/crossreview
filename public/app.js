@@ -550,23 +550,26 @@ async function readOutput(id) {
 const expanded = new Set(JSON.parse(localStorage.getItem('aw.expanded') || '[]'));
 const saveExpanded = debounce(() => localStorage.setItem('aw.expanded', JSON.stringify([...expanded])), 300);
 
-function newFile(directory, refresh) {
-  if (editing?.saving) return;
-  const name = h('input', { placeholder: 'File name', 'aria-label': 'File name', autocomplete: 'off' });
+function newEntry(directory, kind, refresh) {
+  const folder = kind === 'folder';
+  if (!folder && editing?.saving) return;
+  const label = folder ? 'Folder name' : 'File name';
+  const name = h('input', { placeholder: label, 'aria-label': label, autocomplete: 'off' });
   name.spellcheck = false;
   const close = modal({
-    title: 'New file',
+    title: 'New ' + kind,
     body: [field(tilde(directory), name)],
     actions: [{ label: 'Cancel' }, { label: 'Create', class: 'primary', onClick: async () => {
-      if (!canLeaveViewer()) return false;
-      const file = await api('POST', '/api/file', { directory, name: name.value.trim() });
+      if (!folder && !canLeaveViewer()) return false;
+      const created = await api('POST', '/api/' + kind, { directory, name: name.value.trim() });
       close();
       expanded.add(directory);
       saveExpanded();
-      refresh();
+      refresh(created);
+      if (folder) return false;
       watchChanges(true);
       editing = null;
-      showFile(file, null, true);
+      showFile(created, null, true);
       return false;
     } }],
   });
@@ -582,7 +585,8 @@ function fileMenu(event, path, { create, edit = true } = {}) {
   event.preventDefault();
   const label = S.windows ? 'Reveal in Explorer' : S.platform === 'darwin' ? 'Reveal in Finder' : 'Reveal in File Manager';
   layout.popup(event, [
-    create ? ['New file…', create] : edit && !binaryMedia(path) && ['Edit file', () => viewFile(path, null, true)],
+    create ? ['New file…', () => create('file')] : edit && !binaryMedia(path) && ['Edit file', () => viewFile(path, null, true)],
+    create && ['New folder…', () => create('folder')],
     [label, async () => {
       try { await api('POST', '/api/reveal', { path }); }
       catch (e) { toast(e.message, 'err'); }
@@ -593,9 +597,9 @@ function fileMenu(event, path, { create, edit = true } = {}) {
 function fileNode(entry, depth, { root = false, branch = '' } = {}) {
   const wrap = h('div', { class: 'tnode', 'data-path': entry.path, 'data-name': entry.name.toLowerCase() });
   const st = S.changeIndex.get(entry.path);
-  const create = entry.dir && (() => newFile(entry.path, () => {
+  const create = entry.dir && ((kind) => newEntry(entry.path, kind, (created) => {
     $('.twisty', row).replaceChildren(icon('down', 13));
-    load();
+    load(created);
   }));
   const row = h('div', {
     class: `node ${root ? 'root' : ''}`,
@@ -611,20 +615,37 @@ function fileNode(entry, depth, { root = false, branch = '' } = {}) {
   h('span', { class: `name ${st ? 'st-' + st : ''}` }, entry.name),
   h('span', { class: 'acts' },
     h('button', { title: 'Insert path into active agent', onclick: (e) => { e.stopPropagation(); insertPath(S.activeId, entry.path); } }, icon('insert', 14)),
-    entry.dir && h('button', { title: 'New file…', 'aria-label': 'New file in ' + entry.name,
-      onclick: (e) => { e.stopPropagation(); create(); } }, icon('plus', 14)),
+    entry.dir && ['file', 'folder'].map(kind => h('button', {
+      title: 'New ' + kind + '…', 'aria-label': 'New ' + kind + ' in ' + entry.name,
+      onclick: (e) => { e.stopPropagation(); create(kind); },
+    }, icon(kind === 'file' ? 'plus' : 'folder-plus', 14))),
     !entry.dir && h('button', { title: 'View file', onclick: (e) => { e.stopPropagation(); viewFile(entry.path); } }, icon('eye', 14)),
   ));
   const kids = h('div', { class: 'kids' });
   wrap.append(row, kids);
 
-  const load = async () => {
+  let generation = 0;
+  const load = async (created) => {
+    const request = ++generation;
     kids.innerHTML = '';
     try {
       const list = await api('GET', `/api/tree?path=${encodeURIComponent(entry.path)}`);
-      for (const c of list) kids.append(fileNode(c, depth + 1));
+      if (request !== generation || !expanded.has(entry.path) || !wrap.isConnected) return;
+      let added;
+      for (const c of list) {
+        const node = fileNode(c, depth + 1);
+        kids.append(node);
+        if (created?.dir && created.name === c.name) added = node.firstElementChild;
+      }
       if (!list.length) kids.append(h('div', { class: 'empty', style: { paddingLeft: `${20 + depth * 12}px` } }, 'empty'));
+      const filter = $('#tree-filter');
+      if (added && !created.name.toLowerCase().includes(filter.value.trim().toLowerCase())) filter.value = '';
       applyFilter();
+      if (added) {
+        added.scrollIntoView({ block: 'nearest' });
+        added.classList.add('flash');
+        setTimeout(() => added.classList.remove('flash'), 1200);
+      } else if (created?.dir) toast('Folder created but hidden by the file tree ignore list.');
     } catch (e) { kids.append(h('div', { class: 'empty' }, e.message)); }
   };
   row.addEventListener('click', (e) => {
