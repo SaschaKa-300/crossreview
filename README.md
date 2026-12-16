@@ -26,9 +26,8 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   Open or dismiss an item to clear it. Answering a prompt, sending a review or retrying a schedule clears it too.
   Find **Agent activity** with `Ctrl+K` (`⌘K` on Mac). Activity labels are estimates from terminal output.
   Desktop notifications are optional in Settings and require an open browser window.
-- **Pictures and files.** Click the paperclip in a pane, paste a screenshot (`⌘V` / `Ctrl+V`) or drop pictures and files onto an agent pane. They are
-  saved under `~/.crossreview/attachments/` and their path goes to the agent, as a terminal does when you drop a file,
-  so Claude Code and Codex attach them as images.
+- **Pictures and files.** Use the paperclip, paste a screenshot or drop files anywhere on a pane.
+  Crossreview saves them under `~/.crossreview/attachments/` and inserts their paths into that pane’s draft.
 - **Threads name themselves.** The first agent you message becomes the developer. For Antigravity, Crossreview makes
   a short title locally from the first line so naming never starts a second conversation. Other supported agents
   generate a title in a separate run. A name you typed yourself is never replaced. Right-click a thread tab, or use the trash icon in the
@@ -55,8 +54,9 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   first reply), Codex (from session files) and Antigravity (Gemini only). Hover for reset times. Antigravity needs
   [CLI 1.5.22 or later](https://antigravity.google/docs/cli/commands/usage/) and Google sign-in. Crossreview runs
   `agy usage --json` at most once a minute while visible and shares the result across threads.
-- **Multi-repo file tree.** Click a file or folder to insert its path into the active agent (`@path` for Claude and
-  Antigravity, a plain path for Codex), or drag it onto any agent. Alt-click or the eye button opens a read-only preview.
+- **Multi-repo file tree.** Click a file or Alt-click a folder to insert its path into the active draft
+  (`@path` for Claude and Antigravity, a plain path for Codex). Drag onto another pane to add it to that draft.
+  Alt-click a file or use the eye button to preview it.
   Right-click a file in **Files** or **Changes** to edit it or reveal it in Explorer, Finder or your Linux file manager.
   Choose **Edit** in the preview for a quick change. Hover over a repo or folder for the **New file** and **New folder**
   buttons, or right-click it to find both actions.

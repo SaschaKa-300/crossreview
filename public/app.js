@@ -311,13 +311,13 @@ function buildPanes() {
       continue;
     }
     const message = composer({ h, id, name: agent.name, toast,
-      activate: () => { pane.composing = true; setActive(agent.id, false); },
+      activate: () => setActive(agent.id, false),
       submit: (text) => sendMessage(pane, id, text),
     });
     const body = h('div', { class: 'pane-body' });
     const notice = h('div', { class: 'pane-notice hidden' });
     const upload = h('input', { type: 'file', multiple: true, class: 'hidden', onchange: () => {
-      if (upload.files.length) attachFiles(agent.id, [...upload.files]);
+      if (upload.files.length) attachFiles(pane, [...upload.files]);
       upload.value = '';
     } });
     const btn = (symbol, title, action) => h('button', { class: 'ghost small', title, 'aria-label': title, onclick: action }, icon(symbol, 15));
@@ -386,7 +386,7 @@ function buildPanes() {
       // xterm 6 starts the scrollbar at height zero when opened after writes.
       // Sync it before restoring a saved scroll position on the next frame.
       if (term.buffer.active.baseY) term._core?._viewport?.queueSync?.();
-      term.textarea.addEventListener('focus', () => { pane.composing = false; setActive(agent.id, false); });
+      term.textarea.addEventListener('focus', () => setActive(agent.id, false));
     };
     S.panes[agent.id] = pane;
     pane.resize = ({ cols, rows }) => send({ type: 'resize', id, cols, rows });
@@ -409,21 +409,19 @@ function buildPanes() {
     el.addEventListener('dragleave', () => el.classList.remove('drop'));
     el.addEventListener('drop', (e) => {
       el.classList.remove('drop');
-      pane.composing = message.el.contains(e.target);
       const p = e.dataTransfer.getData('text/x-aw-path');
       if (p) { e.preventDefault(); insertPath(agent.id, p); return; }
       const files = [...(e.dataTransfer.files || [])];
-      if (files.length) { e.preventDefault(); attachFiles(agent.id, files); }
+      if (files.length) { e.preventDefault(); attachFiles(pane, files); }
     });
     // Pictures (a screenshot, an image copied in a browser) and files copied in Finder/Explorer.
     el.addEventListener('paste', (e) => {
       const files = [...(e.clipboardData?.files || [])];
       if (!files.length) return;
       // Screenshots and copied images can also include a text fallback.
-      pane.composing = message.el.contains(e.target);
       e.preventDefault();
       e.stopPropagation();
-      attachFiles(agent.id, files);
+      attachFiles(pane, files);
     }, true);
   }
   layout.init();
@@ -504,7 +502,7 @@ function setActive(id, focus = true) {
   localStorage.setItem('aw.active', id);
   for (const [pid, p] of Object.entries(S.panes)) p.el.classList.toggle('active', pid === id);
   const agent = S.panes[id].agent;
-  $('#path-target').textContent = 'Insert into ' + agent.name;
+  $('#path-target').textContent = 'Draft · ' + agent.name;
   $('#path-target').style.setProperty('--target-color', agent.color);
   if (focus) {
     S.panes[id].el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -515,27 +513,15 @@ function setActive(id, focus = true) {
 
 function toggleFocusLayout(force) { layout.focus(force); }
 
-function canInsert(id) {
-  const pane = paneFor(termId(id));
-  if (S.sock?.readyState !== 1 || !pane || pane.suspended || pane.stopped || pane.exited) {
-    toast('Connect or restart the pane before inserting a file.', 'err');
-    return false;
-  }
-  return true;
-}
-
 function insertPath(agentId, absPath) {
-  const agent = S.agents.find((a) => a.id === agentId);
-  if (!agent) return;
-  const pane = S.panes[agentId];
-  let p = relTo(pane?.cwd || agent.cwd, absPath);
+  const pane = paneFor(termId(agentId));
+  const agent = S.agents.find(a => a.id === agentId);
+  if (!pane || !agent) return toast('Select a pane to add the path.', 'err');
+  let p = relTo(pane.cwd || agent.cwd, absPath);
   if (/\s/.test(p)) p = `"${p}"`;
-  const text = `${agent.pathPrefix || ''}${p} `;
-  if (pane?.composing) return pane.composer.insert(text);
-  if (!canInsert(agentId)) return;
-  send({ type: 'input', id: termId(agentId), data: `\x1b[200~${text}\x1b[201~` });
-  setActive(agentId);
-  toast(`→ ${agent.name}: ${text.trim()}`);
+  const prefix = pane.shellOnly ? '' : agent.pathPrefix || '';
+  layout.reveal(agentId);
+  pane.composer.insert(`${prefix}${p} `);
 }
 
 async function saveAttachments(id, files) {
@@ -553,27 +539,20 @@ async function saveAttachments(id, files) {
   return paths;
 }
 
-/** Route paths to the same draft or terminal that received the drop or paste. */
-async function attachFiles(agentId, files) {
-  const pane = S.panes[agentId];
-  const id = termId(agentId);
-  const shell = !!pane?.shellOnly;
-  const save = async () => {
+/** A drop anywhere in a pane belongs to its draft, even before the agent starts. */
+function attachFiles(pane, files) {
+  const { id } = pane;
+  if (paneFor(id) !== pane) return toast('Pane changed. Attach the files again in the intended pane.', 'err');
+  const shell = !!pane.shellOnly;
+  layout.reveal(pane.agent.id);
+  return pane.composer.attach(async () => {
     const paths = await saveAttachments(id, files);
     if (paneFor(id) !== pane || shell !== !!pane.shellOnly) {
       toast('Pane changed. Attach the files again in the intended pane.', 'err');
       return [];
     }
     return paths;
-  };
-  if (pane?.composing) return pane.composer.attach(save);
-  if (!canInsert(agentId)) return;
-  const paths = await save();
-  if (!paths.length || !canInsert(agentId)) return;
-  const text = `${paths.join(' ')} `;
-  send({ type: 'input', id, data: `\x1b[200~${text}\x1b[201~` });
-  setActive(agentId);
-  toast(`→ ${pane.agent.name}: ${paths.length === 1 ? 'file attached' : `${paths.length} files attached`}`);
+  });
 }
 
 function renderRoles() {
@@ -701,7 +680,7 @@ function fileNode(entry, depth, { root = false, branch = '' } = {}) {
   icon(entry.dir ? 'folder' : /\.(m?js|tsx?|jsx|css|html|py|rs|go|cs|json)$/i.test(entry.name) ? 'code' : 'file', 15),
   h('span', { class: `name ${st ? 'st-' + st : ''}` }, entry.name),
   h('span', { class: 'acts' },
-    h('button', { title: 'Insert path into active agent', onclick: (e) => { e.stopPropagation(); insertPath(S.activeId, entry.path); } }, icon('insert', 14)),
+    h('button', { title: 'Insert path into draft', onclick: (e) => { e.stopPropagation(); insertPath(S.activeId, entry.path); } }, icon('insert', 14)),
     entry.dir && ['file', 'folder'].map(kind => h('button', {
       title: 'New ' + kind + '…', 'aria-label': 'New ' + kind + ' in ' + entry.name,
       onclick: (e) => { e.stopPropagation(); create(kind); },
@@ -798,9 +777,20 @@ function watchChanges(force = false) {
   send({ type: 'watch-changes', repo: document.hidden ? null : S.otherRepos ? '*' : S.repo, force });
 }
 
-let paintTimer;
+let paintTimer, holdingChange = false, changePending = false;
 function queueChanges() {
-  paintTimer ??= setTimeout(() => { paintTimer = null; paintChanges(); }, 90);
+  paintTimer ??= setTimeout(() => {
+    paintTimer = null;
+    // Replacing a file row between mouse-down and drop cancels the drag.
+    if (holdingChange) changePending = true;
+    else paintChanges();
+  }, 90);
+}
+
+function releaseChange() {
+  holdingChange = false;
+  if (changePending) queueChanges();
+  changePending = false;
 }
 
 function paintChanges() {
@@ -880,7 +870,7 @@ function renderChanges() {
         h('button', { onclick: () => runJob(r, 'push'), title: r.push || 'no push command' }, `Push${r.ahead ? ` (${r.ahead})` : ''}`),
         h('button', { onclick: () => runJob(r, 'deploy'), title: r.deploy || 'no deploy command set', disabled: false }, 'Deploy'),
         h('div', { class: 'spacer' }),
-        h('button', { class: 'ghost small', title: 'Insert repo path into active agent', onclick: () => insertPath(S.activeId, r.path) }, icon('insert', 14)),
+        h('button', { class: 'ghost small', title: 'Insert repo path into draft', onclick: () => insertPath(S.activeId, r.path) }, icon('insert', 14)),
       ));
     }
     box.append(card);
@@ -1541,8 +1531,7 @@ function addRepoDialog() {
         h('button', { class: 'primary', onclick: async () => {
           try {
             const paths = await pickFolders({ prompt: 'Choose one or more repo folders', multiple: true });
-            if (!paths.length || !canInsert(agentId)) return;
-  if (id !== termId(agentId)) return toast('The active thread changed. Attach the files again in the intended thread.', 'err');
+            if (!paths.length) return;
             const { added } = await api('POST', '/api/repos/many', { paths });
             toast(`Added ${added.map(basename).join(', ')}`, 'ok');
             close();
@@ -2147,6 +2136,10 @@ function wireUi() {
   for (const el of document.querySelectorAll('[data-icon]')) el.prepend(icon(el.dataset.icon));
   setSidebar(window.innerWidth > 760 && localStorage.getItem('aw.collapsed') !== '1');
   $('#btn-sidebar').onclick = () => setSidebar($('#main').classList.contains('collapsed'));
+  $('#changes').addEventListener('mousedown', e => {
+    if (e.button === 0 && e.target.closest('.file-row')) holdingChange = true;
+  });
+  for (const event of ['mouseup', 'dragend', 'blur']) window.addEventListener(event, releaseChange);
   for (const b of document.querySelectorAll('.tabs button[data-tab]')) {
     b.addEventListener('click', () => {
       $('.sidebar-hint').classList.toggle('hidden', b.dataset.tab !== 'files');
@@ -2210,7 +2203,10 @@ function wireUi() {
     else if ($('iframe', body)) $('iframe', body).focus();
     else window.getSelection().selectAllChildren(body);
   });
-  $('#viewer-insert').onclick = () => viewerPath && insertPath(S.activeId, viewerPath);
+  $('#viewer-insert').onclick = () => {
+    const path = viewerPath;
+    if (path && closeViewer()) insertPath(S.activeId, path);
+  };
   $('#btn-schedules').onclick = (e) => { e.stopPropagation(); schedules.show(); };
   $('#git-summary').onclick = () => { setSidebar(true); $('[data-tab="changes"]').click(); };
   $('#connection').onclick = () => modal({ title: $('#connection').textContent,

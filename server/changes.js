@@ -39,7 +39,9 @@ export class Changes {
         this.observe(entry);
       }
       entry.repo = repo;
-      if (entry.snapshot) client.send(entry.snapshot);
+      // A refresh of an existing subscription already has the last snapshot.
+      // Re-sending it can replace the Changes row the user just began dragging.
+      if (entry.snapshot && (!force || !entry.clients.has(client))) client.send(entry.snapshot);
       entry.clients.add(client);
       if ((!entry.snapshot && !entry.busy) || force) this.queue(entry);
     }

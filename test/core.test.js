@@ -410,6 +410,15 @@ test('status watcher coalesces bursts, bounds parallelism and stops on unsubscri
   assert.equal(peak, 2);
   assert.equal(calls.length, 4);
   assert.equal(frames.length, 3);
+  // Opening Changes refreshes Git status. Do not redraw the same rows
+  // beneath an in-progress drag when the results have not changed.
+  c.subscribe(client, repos, true);
+  while (releases.length) {
+    releases.shift()();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(calls.length, 7);
+  assert.equal(frames.length, 3);
   c.subscribe(client, []);
   assert.equal(c.entries.size, 0);
   assert.equal(closed, 3);

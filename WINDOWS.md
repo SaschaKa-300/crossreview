@@ -87,7 +87,8 @@ Double-click a pane header or choose **Focus** in the layout menu to give one te
 `Alt+1` through `Alt+9` to switch agents. Hide the sidebar or widen
 the window to see more columns. The Windows terminal font defaults to 14 px and changes immediately after saving.
 
-Use the paperclip to attach files, or paste a screenshot with `Ctrl+V`. Open the pane menu and choose
+Click a file, drop it onto a pane, use the paperclip or paste a screenshot with `Ctrl+V`.
+The path goes into the message box. Press **Enter** to send. Open the pane menu and choose
 **Replace with shell** for PowerShell. Use **Restart agent** to return to the agent. If the CLI is missing or exits, the pane
 shows recovery actions and Crossreview won’t send review prompts to that shell.
 
