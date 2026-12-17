@@ -844,12 +844,29 @@ test('development and review settings use CLI-specific flags and reject command 
   assert.equal(roleFlags(agent, 'dev'), ' --model gpt-6.3-astra -c model_reasoning_effort=high');
   assert.equal(roleFlags(agent, 'review'), ' --model gpt-6.2-sol -c model_reasoning_effort=medium');
   assert.equal(roleFlags({ command: 'claude', profiles: { review: { model: 'opus', effort: 'high' } } }, 'review'), ' --model opus --effort high');
-  assert.equal(roleFlags({ command: 'claude' }, 'dev'), '');
   assert.throws(() => roleFlags({ command: 'codex -m old', profiles }, 'dev'));
   profiles.dev.model = 'bad; echo foo';
   assert.throws(() => roleFlags(agent, 'dev'));
   profiles.review.effort = 'high & echo foo';
   assert.throws(() => roleFlags(agent, 'review'));
+});
+
+test('built-in panes default to medium for both roles and respect CLI defaults and custom commands', async () => {
+  const { modelOptions, roleFlags } = await import('../server/roles.js');
+  const agents = ['claude', '"C:\\Program Files\\codex.cmd"', 'agy', 'antigravity.exe', 'codex --sandbox read-only', 'other']
+    .map((command, id) => ({ id, command }));
+  const options = modelOptions(agents);
+  assert.deepEqual(options.map(o => o.defaultEffort), ['medium', 'medium', 'medium', 'medium', '']);
+  assert.deepEqual(options.filter(o => o.canApprove).map(o => o.id), [1]);
+  assert.deepEqual(options[2].models, []);
+  for (const role of ['dev', 'review']) {
+    assert.deepEqual(agents.map(a => roleFlags(a, role)), [
+      ' --effort medium', ' -c model_reasoning_effort=medium', ' --effort medium', ' --effort medium', '', '',
+    ]);
+  }
+  assert.equal(roleFlags({ command: 'agy', profiles: { review: { effort: 'low' } } }, 'review'), ' --effort low');
+  assert.equal(roleFlags({ command: 'claude', profiles: { dev: { effort: '' } } }, 'dev'), '');
+  assert.equal(roleFlags({ command: 'claude --effort high' }, 'review'), '');
 });
 
 test('recover only the matching final answer after tools, even across a terminal clear', async () => {

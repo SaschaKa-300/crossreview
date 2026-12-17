@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { kindOf } from './usage.js';
+import { splitCommand } from './command.js';
 
 // A new thread can warm up one CLI without making it the developer.
 export function chooseDeveloper(thread, id, agents) {
@@ -44,7 +45,11 @@ export function submittedPrompt(term, data, waiting) {
 export const efforts = {
   codex: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
   claude: ['low', 'medium', 'high', 'xhigh', 'max'],
+  agy: ['low', 'medium', 'high', 'xhigh', 'max'],
 };
+
+// Custom commands may already set effort or invoke a different subcommand.
+const defaultEffort = (agent) => splitCommand(agent.command).rest.trim() ? '' : 'medium';
 
 export function modelOptions(agents) {
   let models = [];
@@ -58,14 +63,14 @@ export function modelOptions(agents) {
   return agents.flatMap((agent) => {
     const kind = kindOf(agent.command);
     if (!efforts[kind]) return [];
-    return [{ id: agent.id, efforts: efforts[kind], models: kind === 'codex' ? models :
-      ['sonnet', 'opus', 'haiku'].map((id) => ({ id })) }];
+    return [{ id: agent.id, efforts: efforts[kind], defaultEffort: defaultEffort(agent),
+      canApprove: kind === 'codex' && !splitCommand(agent.command).rest.trim(),
+      models: kind === 'codex' ? models : kind === 'claude' ? ['sonnet', 'opus', 'haiku'].map((id) => ({ id })) : [] }];
   });
 }
 
 export function roleFlags(agent, role) {
-  const profile = agent.profiles?.[role];
-  if (!profile) return '';
+  const profile = agent.profiles?.[role] || {};
   const kind = kindOf(agent.command);
   if (!efforts[kind]) return '';
   let flags = '';
@@ -74,10 +79,11 @@ export function roleFlags(agent, role) {
     if (/(?:^|\s)(?:-m|--model)(?:\s|=)/.test(agent.command)) throw new Error('Remove the model flag from the ' + agent.name + ' command to use model defaults.');
     flags += ' --model ' + profile.model;
   }
-  if (profile.effort) {
-    if (!efforts[kind].includes(profile.effort)) throw new Error('Invalid thinking level for ' + agent.name);
+  const effort = profile.effort ?? defaultEffort(agent);
+  if (effort) {
+    if (!efforts[kind].includes(effort)) throw new Error('Invalid thinking level for ' + agent.name);
     if (/--effort(?:\s|=)|model_reasoning_effort\s*=/.test(agent.command)) throw new Error('Remove the thinking level from the ' + agent.name + ' command to use role defaults.');
-    flags += (kind === 'codex' ? ' -c model_reasoning_effort=' : ' --effort ') + profile.effort;
+    flags += (kind === 'codex' ? ' -c model_reasoning_effort=' : ' --effort ') + effort;
   }
   return flags;
 }

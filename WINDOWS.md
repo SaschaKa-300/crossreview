@@ -33,7 +33,9 @@ terminal sizes with new output so it can replay wrapped lines after switching th
 
 New threads start one agent by default. Start any other pane if you prefer. The first agent you message becomes the developer.
 Crossreview names Antigravity threads locally from the first message. To return to an earlier Antigravity conversation, type [`/resume`](https://antigravity.google/docs/cli/commands/resume/) in that pane and search for the original prompt.
-Set separate development and review defaults for Codex and Claude Code under **Settings → Models & thinking**.
+Under **Settings → Models, thinking & permissions**, Claude Code, Codex and Antigravity default to **medium** for development and review.
+To use automatic approval review for new Codex chats on this PC, set **New chat permissions** to **Approve for me** and save.
+Resumed chats keep their saved permissions.
 Click **Start reviewers** when you need them. To return completed reviews automatically, enable **Roles → Auto-send to dev** before requesting a review.
 For a manual handoff you can choose **Final reply** or **Full terminal output** in the feedback preview.
 In **Settings**, **Idle background agents** defaults to two and **Sleep after** to five minutes. Set the limit to

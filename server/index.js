@@ -108,8 +108,9 @@ function launchSpec(agent, ws, shellOnly = false, expected) {
   }));
   // Keep the interactive Codex UI in normal scrollback. Leave custom
   // subcommands and wrappers alone.
-  if (kindOf(agent.command) === 'codex' && !splitCommand(agent.command).rest.trim() && cfg.codexInline !== false) {
-    spec.command += ' --no-alt-screen';
+  if (kindOf(agent.command) === 'codex' && !splitCommand(agent.command).rest.trim()) {
+    if (cfg.codexInline !== false) spec.command += ' --no-alt-screen';
+    if (!spec.resumed && agent.approveForMe === true) spec.command += ' --approve-for-me';
   }
   spec.command += spec.flags;
   if (kindOf(agent.command) === 'claude') {

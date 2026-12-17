@@ -352,6 +352,7 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     send('input', { data: 'first task\r' });
     await until(() => output().includes('you said: first task'), 10000, 'Antigravity reply');
     const original = await current();
+    assert.match(original.command, / --effort medium$/);
     send('detach');
     send('attach');
     await until(() => messages.some(m => m.type === 'replay' && m.data.includes('first task')), 5000, 'live pane');
@@ -371,6 +372,30 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     assert.equal(await current(), undefined);
     send('attach', { start: true });
     await until(async () => (await current())?.pid, 10000, 'explicit restart');
+
+    // Permission defaults apply only to new interactive Codex chats.
+    const codex = path.join(bin, IS_WIN ? 'codex.cmd' : 'codex');
+    fs.copyFileSync(mock, codex);
+    const cfg = (await api('GET', '/api/state')).config;
+    const agent = { id: 'codex', name: 'Codex', command: '"' + codex + '"' };
+    cfg.agents.push(agent);
+    const codexId = thread.id + '|codex';
+    const restartCodex = async () => {
+      await api('PUT', '/api/config', cfg);
+      await api('POST', '/api/terminal/restart', { id: codexId });
+      return (await api('GET', '/api/state')).terminals.find(t => t.id === codexId).command;
+    };
+    assert.equal(await restartCodex(), agent.command + ' --no-alt-screen -c model_reasoning_effort=medium');
+    agent.approveForMe = true;
+    cfg.codexInline = false;
+    assert.equal(await restartCodex(), agent.command + ' --approve-for-me -c model_reasoning_effort=medium');
+    const rollout = path.join(home, 'rollout.jsonl');
+    fs.writeFileSync(rollout, '');
+    fs.writeFileSync(path.join(home, 'sessions', thread.id + '_codex.json'), JSON.stringify({ codex: 'abc-123', codexFile: rollout }));
+    assert.equal(await restartCodex(), agent.command + ' resume abc-123 -c model_reasoning_effort=medium');
+    cfg.resumeSessions = false;
+    agent.command += ' --sandbox read-only';
+    assert.equal(await restartCodex(), agent.command);
   } finally {
     sock?.close();
     server.kill();

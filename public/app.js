@@ -1583,9 +1583,9 @@ function settingsDialog() {
     cwd: h('input', { value: a.cwd || '', placeholder: '(repo / workspace root)' }),
   });
   let agentRows = c.agents.map(makeRow);
-  const profiles = h('details', { class: 'hidden' }, h('summary', {}, 'Models & thinking'));
+  const profiles = h('details', { class: 'hidden' }, h('summary', {}, 'Models, thinking & permissions'));
   api('GET', '/api/model-options').then((options) => {
-    for (const { id, models, efforts } of options) {
+    for (const { id, models, efforts, defaultEffort, canApprove } of options) {
       const row = agentRows.find((r) => r.a.id === id);
       if (!row) continue;
       const list = h('datalist', { id: 'models-' + id }, models.map((m) => h('option', { value: m.id })));
@@ -1598,13 +1598,19 @@ function settingsDialog() {
         const effort = h('select', { 'aria-label': prefix + ' thinking' });
         const populate = (selected) => {
           const levels = models.find((m) => m.id === model.value.trim())?.efforts || efforts;
-          effort.replaceChildren(h('option', { value: '' }, 'Default thinking'),
+          effort.replaceChildren(h('option', { value: '' }, 'CLI default'),
             ...levels.filter((v) => efforts.includes(v)).map((v) => h('option', { selected: v === selected, value: v }, v)));
         };
-        populate(saved?.effort);
+        populate(saved?.effort ?? defaultEffort);
         model.oninput = () => populate(effort.value);
         profiles.append(h('div', { class: 'model-row' }, label, model, effort));
-        row.profiles[role] = { model, effort };
+        row.profiles[role] = { model, effort, defaultEffort };
+      }
+      if (canApprove) {
+        row.approval = h('select', { 'aria-label': row.name.value + ' new chat permissions' },
+          h('option', { value: '' }, 'Codex default'),
+          h('option', { value: 'auto', selected: row.a.approveForMe === true }, 'Approve for me'));
+        profiles.append(h('label', { class: 'model-row' }, h('span', { class: 'permission-label' }, 'New chat permissions'), row.approval));
       }
       profiles.classList.remove('hidden');
     }
@@ -1751,9 +1757,13 @@ function settingsDialog() {
         const out = { ...r.a, name: r.name.value.trim() || r.a.id, command: r.command.value.trim(), pathPrefix: r.prefix.value, color: r.color.value, enabled: r.enabled.checked };
         if (r.profiles) {
           delete out.profiles;
-          for (const [role, { model, effort }] of Object.entries(r.profiles)) {
-            if (model.value.trim() || effort.value) (out.profiles ||= {})[role] = { model: model.value.trim(), effort: effort.value };
+          for (const [role, { model, effort, defaultEffort }] of Object.entries(r.profiles)) {
+            if (model.value.trim() || effort.value !== defaultEffort) (out.profiles ||= {})[role] = { model: model.value.trim(), effort: effort.value };
           }
+        }
+        if (r.approval) {
+          if (r.approval.value === 'auto') out.approveForMe = true;
+          else delete out.approveForMe;
         }
         if (r.cwd.value.trim()) out.cwd = S.windows ? r.cwd.value.trim().replace(/^"(.*)"$/, '$1') : r.cwd.value.trim(); else delete out.cwd;
         if (r.cont.value.trim()) out.continueArgs = r.cont.value.trim(); else delete out.continueArgs;

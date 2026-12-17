@@ -74,8 +74,11 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   in Changes to include the rest. Click a file to open its diff.
 - **Review loop.**
   - Send your first task in any agent pane. Open **Roles** to change the developer or reviewers.
-  - In **Settings → Models & thinking**, set different development and review models and thinking levels
-    for each Codex or Claude Code pane. Leave a field blank for the CLI default. Restart existing panes to apply changes.
+  - Under **Settings → Models, thinking & permissions**, choose a model and thinking level for each role.
+    Standard Claude Code, Codex and Antigravity panes start at **medium**. Choose **CLI default** to let the agent decide.
+    Custom commands with arguments keep their own defaults. Restart existing panes to apply model or thinking changes.
+  - For new Codex chats, choose **Approve for me** to use Codex's automatic approval reviewer on this machine.
+    This requires a Codex CLI with `--approve-for-me`. Resumed chats keep their saved permissions.
   - **Request review** pastes your saved review prompt into each reviewer, with the changed-file list and the diff
     (inline if small, otherwise as a file path), plus an optional custom line. Each reviewer replies in the terminal.
   - **Send reviews** prefers the matching final answer from the local Codex, Claude or Antigravity transcript.
