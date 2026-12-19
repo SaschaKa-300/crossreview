@@ -108,6 +108,8 @@ function forgetPanes(thread) {
 const currentRepo = () => S.repos.find((r) => r.path === S.repo) || null;
 
 // ---------------------------------------------------------------- websocket
+let nextAttach = 0;
+const terminalFrames = new Set(['snapshot', 'stopped', 'replay', 'grid', 'mark', 'output', 'exit']);
 function connect() {
   const ws = new WebSocket(`ws://${location.host}/ws`);
   S.sock = ws;
@@ -121,8 +123,16 @@ function connect() {
     reportVisible();
   };
   ws.onmessage = (ev) => {
+    if (ws !== S.sock) return;
     const msg = JSON.parse(ev.data);
     const pane = msg.id ? paneFor(msg.id) : null;
+    // A rapid A → B → A switch can leave several replies for the very
+    // same PTY and byte offset in flight. Only the latest subscription
+    // can advance our parser. Its replay includes any earlier output.
+    if (pane && terminalFrames.has(msg.type)) {
+      if ((pane.awaitingReplay || msg.attachId != null) && msg.attachId !== pane.attachId) return;
+      if (msg.type !== 'snapshot') pane.awaitingReplay = false;
+    }
     switch (msg.type) {
       case 'changes': {
         const repo = S.repos.find((r) => r.path === msg.path);
@@ -383,8 +393,15 @@ function buildPanes() {
         return true;
       });
     }
-    term.onData((data) => { if (pane.attached && !pane.suspended && !pane.replaying && !pane.stopped) send({ type: 'input', id, data }); });
     const pane = { id, term, fit, el, notice, agent, composer: message, marker: null };
+    const input = (data, binary) => {
+      if (pane.instance && pane.attached && !pane.suspended && !pane.replaying && !pane.stopped) {
+        send({ type: 'input', id, instance: pane.instance, data, binary });
+      }
+    };
+    term.onData(data => input(data, false));
+    // xterm routes legacy mouse reports (including wheel events) separately.
+    term.onBinary(data => input(data, true));
     pane.mount = () => {
       if (term.element || pane.disposed) return;
       term.open(body);
@@ -442,6 +459,7 @@ function buildPanes() {
   renderRoles();
   // Measure only after all siblings, splitters and saved sizes are in place.
   if (S.sock?.readyState === 1) for (const id of Object.keys(S.panes)) attachPane(id);
+  reportVisible();
 }
 
 async function sendMessage(pane, id, text) {
@@ -488,8 +506,10 @@ function attachPane(id, start = false) {
   const size = p.prepare(deferred);
   p.requested = size;
   p.attached = true;
+  p.attachId = ++nextAttach;
+  p.awaitingReplay = true;
   const resume = p.suspended && !start ? { instance: p.instance, offset: p.offset } : undefined;
-  send({ type: 'attach', start, id: p.id, ...size, resume });
+  send({ type: 'attach', start, id: p.id, attachId: p.attachId, ...size, resume });
 }
 
 function stopPane(id) {

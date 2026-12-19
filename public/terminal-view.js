@@ -47,17 +47,20 @@ export function recentPanes() {
 function anchor(term) {
   const b = term.buffer.active;
   if (b.type !== 'normal' || b.viewportY >= b.baseY) return;
+  const place = { top: b.viewportY, base: b.baseY };
   for (let n = 0; n < Math.min(term.rows, 5); n++) {
     const text = b.getLine(b.viewportY + n)?.translateToString(true).trim();
-    if (text) return { text: text.slice(0, 40), top: b.viewportY, n };
+    if (text) return { ...place, text: text.slice(0, 40), n };
   }
-  return { top: b.viewportY };
+  return place;
 }
 
 function restore(term, place) {
   if (!place || term.buffer.active.type !== 'normal') return;
   const b = term.buffer.normal;
-  let row = Math.min(place.top, b.baseY);
+  // A checkpoint can retain less history than the cached emulator. Search
+  // from the same distance above the bottom if the buffer got shorter.
+  let row = Math.max(0, place.top + Math.min(0, b.baseY - place.base));
   if (place.text) {
     // Prefer nearby matches for repeating prompts and table headings.
     for (let d = 0; d < b.length; d++) {
@@ -316,6 +319,9 @@ export function bindTerminal(p, id, body, jump, readOutput) {
   let pending = [], generation = 0;
   p.afterReplay = (fn) => p.replaying ? pending.push(fn) : fn();
   p.replay = (msg, done) => {
+    // A cached pane may need a full replay after a long gap. Capture the
+    // line the user was reading before resetting that same emulator.
+    const place = !msg.continued && (p.suspended ? anchor(term) : positions.get(id));
     p.suspended = false;
     p.orderedResize = !!msg.orderedResize;
     if (agy) term.options.scrollOnEraseInDisplay = !p.shellOnly;
@@ -363,7 +369,6 @@ export function bindTerminal(p, id, body, jump, readOutput) {
       p.replaying = false;
       term.options.disableStdin = historyOnly || !!p.exited;
       if (target && (term.cols !== cols || term.rows !== rows)) p.resize(term);
-      const place = !msg.continued && positions.get(id);
       requestAnimationFrame(() => {
         if (p.disposed || token !== generation) return;
         syncScroll();
@@ -374,10 +379,11 @@ export function bindTerminal(p, id, body, jump, readOutput) {
       for (const fn of pending.splice(0)) fn();
       p.repaint();
     }
-    // Flush writes already queued before switching. In particular a pending
-    // partial redraw must never land after a reset or a resize.
+    // A replacement recording starts with a fresh parser. xterm.reset()
+    // clears the screen but leaves a partial CSI, OSC or DCS in progress.
+    // Cancel it before resetting. A gap-free continuation needs that state.
     if (token === 1) next();
-    else term.write('', () => {
+    else term.write(msg.continued ? '' : '\x18', () => {
       if (p.disposed || token !== generation) return;
       if (!msg.continued) term.reset();
       next();

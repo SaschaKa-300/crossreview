@@ -712,6 +712,40 @@ test('long terminal recordings preserve static cells, alternate screen, wheel en
   assert.equal(term._core.coreService.isCursorHidden, true);
 });
 
+test('checkpoints preserve saved cursors, styles, margins and pending wide-character wraps', async t => {
+  const { default: xterm } = await import('@xterm/xterm');
+  const { compactScreen, useUnicode } = await import('../server/screen.js');
+  const cell = (term, row) => term.buffer.active.getLine(row);
+  const run = async data => {
+    const term = new xterm.Terminal({ allowProposedApi: true, cols: 32, rows: 12 });
+    t.after(() => term.dispose());
+    useUnicode(term);
+    await new Promise(resolve => term.write(data, resolve));
+    return term;
+  };
+  for (const screen of ['', '\x1b[?1049h']) {
+    const before = screen + '\x1b[11;1HUpdating'.repeat(20000) + '\x1b[HHEADER\x1b[3;11r\x1b[?6h\x1b[4;6H\x1b[1;32m\x1b7' +
+      '\x1b[0m\x1b[8;1HFOOTER\x1b[6;31H🚀';
+    const after = '\x1b[33mA\x1b8DONE';
+    // Force a checkpoint at exactly the pending wrap, before a saved
+    // cursor restore. The next update should leave the header untouched.
+    const data = before + after + '\x07'.repeat(320000 - after.length);
+    const sizes = [[0, 32, 12]];
+    const pane = { command: 'agent', sizes, scrollback: data, total: data.length };
+    await compactScreen(pane);
+    assert.equal(pane.rawStart, before.length);
+    const expected = await run(before + after);
+    const actual = await run(pane.scrollback);
+    assert.equal(actual.buffer.active.type, expected.buffer.active.type);
+    for (let i = 0; i < 12; i++) {
+      assert.equal(cell(actual, i).translateToString(true), cell(expected, i).translateToString(true));
+    }
+    assert.equal(cell(actual, 5).getCell(5).getFgColor(), 2);
+    assert.ok(cell(actual, 5).getCell(5).isBold());
+    assert.equal(cell(actual, 8).getCell(0).getFgColor(), 3);
+  }
+});
+
 test('frequent terminal resizes compact old grids without losing a partial escape or later changes', async () => {
   const { compactScreen } = await import('../server/screen.js');
   const { replaySizes } = await import('../server/transcript.js');
@@ -744,6 +778,29 @@ test('terminal mode reports and wheel events reach the agent without blocking th
   manager.write('tab', reports[0]);
   assert.equal(pane.draft, true);
   assert.equal(pane.edit, 1);
+  manager.write('tab', '\x1b[M\x60\x95\x21', true);
+  manager.write('tab', 'never send this', true);
+  assert.deepEqual(sent.at(-1), Buffer.from([27, 91, 77, 96, 149, 33]));
+  assert.equal(pane.edit, 1);
+});
+
+test('shared terminal fits visible windows and grows back on hide or detach', async () => {
+  const { TerminalManager } = await import('../server/pty.js');
+  const manager = new TerminalManager();
+  clearInterval(manager.flusher);
+  const a = {}, b = {};
+  const p = { id: 'tab', total: 0, sizes: [], clients: new Set([a, b]), proc: { resize() {} } };
+  manager.terms.set(p.id, p);
+  const dims = () => [p.cols, p.rows];
+  manager.fitClients(p.id, a, 65, 36);
+  manager.fitClients(p.id, b, 110, 31);
+  assert.deepEqual(dims(), [65, 31]);
+  manager.setVisible(a, []);
+  assert.deepEqual(dims(), [110, 31]);
+  manager.setVisible(a, [p.id]);
+  assert.deepEqual(dims(), [65, 31]);
+  manager.detach(b);
+  assert.deepEqual(dims(), [65, 36]);
 });
 
 test('terminal resize orders pending bytes before grid changes and real layout supersedes redraw', async () => {
@@ -913,9 +970,12 @@ test('switching mid-escape keeps the full-screen buffer and orders catch-up befo
   p.write('\x1b[16;74HY');
   await new Promise(done => term.write('', done));
   assert.equal(term.buffer.active.getLine(15).translateToString(true).trim(), 'X        Y');
-  await new Promise(done => p.replay({ data: 'Replacement', orderedResize: true, sizes }, done));
-  assert.equal(term.buffer.active.type, 'normal');
-  assert.equal(term.buffer.active.getLine(0).translateToString(true), 'Replacement');
+  for (const unfinished of ['\x1b[12;', '\x1b]0;title', '\x1bP$q', '\ud83d']) {
+    p.write(unfinished);
+    await new Promise(done => p.replay({ data: 'Replacement', orderedResize: true, sizes }, done));
+    assert.equal(term.buffer.active.type, 'normal');
+    assert.equal(term.buffer.active.getLine(0).translateToString(true), 'Replacement');
+  }
 });
 
 test('terminal recovery waits for queued output, coalesces redraws and skips hidden panes', async (t) => {

@@ -583,6 +583,7 @@ app.post('/api/terminal/restart', wrap((req, res) => {
   }
   const t = terms.start(termId(ws, agentId), { ...launchSpec(agent, ws, bare), cols: req.body?.cols, rows: req.body?.rows });
   for (const c of req.body.watchers === false ? [] : clients) if (c.watching?.has(t.id)) terms.attach(t.id, c);
+  terms.fitClients(t.id);
   res.json({ ok: true });
 }));
 
@@ -949,7 +950,7 @@ async function attach(ws, msg) {
     catch (e) { if (e.code !== 'ENOENT') throw e; }
     if (ws.readyState !== 1 || ws.pending.get(msg.id) !== msg || ctx.thread.archived ||
         !threads.get(key) || agentById(agentId)?.enabled === false || !agentById(agentId)) return;
-    if (snapshot?.data) ws.send(JSON.stringify({ type: 'snapshot', id: msg.id, ...snapshot }));
+    if (snapshot?.data) ws.send(JSON.stringify({ type: 'snapshot', id: msg.id, attachId: msg.attachId, ...snapshot }));
   }
   ws.pending.delete(msg.id);
   // Viewing an old Antigravity pane must never start a replacement CLI.
@@ -957,14 +958,14 @@ async function attach(ws, msg) {
   const existing = terms.terms.get(msg.id);
   const agy = kindOf(agent.command) === 'agy';
   if (!msg.start && agy && existing?.exited) {
-    terms.attach(msg.id, ws);
+    terms.attach(msg.id, ws, null, null, msg.attachId);
     return;
   }
   const asleep = !!ctx.thread.sleeping?.[agentId];
   const defer = stopped.has(msg.id) || ctx.thread.phase === 'complete' || (agy && snapshot?.data) ||
     (cfg.startOnDemand && agentId !== (ctx.thread.dev || ctx.thread.preferredDev) && !asleep);
   if (!msg.start && defer && !existing) {
-    ws.send(JSON.stringify({ type: 'stopped', id: msg.id, history: !!snapshot?.data, asleep,
+    ws.send(JSON.stringify({ type: 'stopped', id: msg.id, attachId: msg.attachId, history: !!snapshot?.data, asleep,
       canStart: ctx.thread.phase !== 'complete' && !stopped.has(msg.id) && (asleep || !snapshot?.data) }));
     return;
   }
@@ -972,9 +973,10 @@ async function attach(ws, msg) {
   const term = ensureAgent(ctx, agentId, { cols: msg.cols, rows: msg.rows, snapshot });
   if (msg.start && ctx.thread.phase === 'complete') term.keepVisible = true;
   if (msg.start) {
-    for (const c of clients) if (c.watching?.has(msg.id)) terms.attach(msg.id, c, c === ws ? snapshot : null);
-  } else terms.attach(msg.id, ws, snapshot, msg.resume);
-  terms.resize(msg.id, msg.cols, msg.rows);
+    for (const c of clients) if (c !== ws && c.watching?.has(msg.id)) terms.attach(msg.id, c);
+  }
+  terms.attach(msg.id, ws, snapshot, msg.resume, msg.attachId);
+  terms.fitClients(msg.id, ws, msg.cols, msg.rows);
 }
 
 let cleaning = false;
@@ -1020,7 +1022,7 @@ wss.on('connection', (ws) => {
         break;
       }
       case 'visible-panes':
-        ws.visible = new Set(Array.isArray(msg.ids) ? msg.ids : []);
+        terms.setVisible(ws, Array.isArray(msg.ids) ? msg.ids : []);
         break;
       case 'watch-changes': {
         const scope = msg.repo === '*' ? repos() : msg.repo ? repos().filter((r) => r.path === msg.repo) : [];
@@ -1031,7 +1033,7 @@ wss.on('connection', (ws) => {
         attach(ws, msg).catch((e) => {
           if (!ws.watching?.has(msg.id) || ws.readyState !== 1) return;
           activity.signal(msg.id, 'exit', 1);
-          ws.send(JSON.stringify({ type: 'exit', id: msg.id, error: e.message }));
+          ws.send(JSON.stringify({ type: 'exit', id: msg.id, attachId: msg.attachId, error: e.message }));
         });
         break;
       case 'detach':
@@ -1042,6 +1044,8 @@ wss.on('connection', (ws) => {
       case 'input': {
         const term = terms.terms.get(msg.id);
         if (!term?.clients.has(ws) || term.exited || typeof msg.data !== 'string') break;
+        if (msg.instance && msg.instance !== term.instance) break;
+        if (msg.binary) { terms.write(msg.id, msg.data, true); break; }
         const waiting = activity.live.get(msg.id)?.state === 'waiting';
         terms.write(msg.id, msg.data);
         if (msg.data.includes('\r')) noteInput(msg.id);
@@ -1053,7 +1057,7 @@ wss.on('connection', (ws) => {
         const term = terms.terms.get(msg.id);
         if (!term?.clients.has(ws) || (msg.instance && term.instance !== msg.instance)) break;
         if (msg.type === 'redraw') terms.redraw(msg.id);
-        else terms.resize(msg.id, msg.cols, msg.rows);
+        else terms.fitClients(msg.id, ws, msg.cols, msg.rows);
         break;
       }
     }

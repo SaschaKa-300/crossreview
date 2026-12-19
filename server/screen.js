@@ -14,6 +14,58 @@ export function useUnicode(term) {
 const KEEP = 320_000;
 const LIMIT = 560_000;
 
+// ESC 7 saves the text attributes as well as a position. A later ESC 8 can
+// restore those attributes long after the original bytes have been trimmed.
+function rendition(a) {
+  const codes = [0];
+  if (a.isBold()) codes.push(1);
+  if (a.isDim()) codes.push(2);
+  if (a.isItalic()) codes.push(3);
+  if (a.isUnderline()) codes.push(4);
+  if (a.isBlink()) codes.push(5);
+  if (a.isInverse()) codes.push(7);
+  if (a.isInvisible()) codes.push(8);
+  if (a.isStrikethrough()) codes.push(9);
+  if (a.isOverline()) codes.push(53);
+  for (const [mode, color, rgb] of [[38, a.getFgColor(), a.isFgRGB()], [48, a.getBgColor(), a.isBgRGB()]]) {
+    if (rgb) codes.push(mode, 2, color >> 16, (color >> 8) & 255, color & 255);
+    else if (color >= 0) codes.push(mode, 5, color);
+  }
+  return '\x1b[' + codes.join(';') + 'm';
+}
+
+function cursorState(term) {
+  const core = term._core;
+  const b = core.buffer;
+  const origin = term.modes.originMode;
+  const region = b.scrollTop || b.scrollBottom !== term.rows - 1;
+  const saved = b.savedX || b.savedY > b.ybase || !b.savedCurAttrData.isAttributeDefault();
+  const wrapPending = b.x === term.cols;
+  if (!origin && !region && !saved && !wrapPending) return '';
+  // Both origin mode and changing the scrolling region move the live
+  // cursor. Restore it last, without overwriting the agent's saved cursor.
+  const move = (x, y) => '\x1b[' + (y + 1) + ';' + (x + 1) + 'H';
+  let state = origin ? '\x1b[?6l' : '';
+  if (region) state += '\x1b[' + (b.scrollTop + 1) + ';' + (b.scrollBottom + 1) + 'r';
+  if (saved) {
+    state += move(b.savedX, Math.max(0, b.savedY - b.ybase)) + rendition(b.savedCurAttrData) + '\x1b7';
+    state += rendition(core._inputHandler._curAttrData);
+  }
+  if (origin) state += '\x1b[?6h';
+  const row = b.y - (origin ? b.scrollTop : 0);
+  // Addressing column cols + 1 clamps to the last cell, losing the pending
+  // line wrap. Reprint just that glyph (including a wide glyph's first cell).
+  if (wrapPending) {
+    const line = term.buffer.active.getLine(b.ybase + b.y);
+    let x = term.cols - 1;
+    if (line.getCell(x).getWidth() === 0) x--;
+    const cell = line.getCell(x);
+    state += move(x, row) + rendition(cell) + (cell.getChars() || ' ');
+    return state + rendition(core._inputHandler._curAttrData);
+  }
+  return state + move(b.x, row);
+}
+
 // Leave the next escape (including a partial CSI) in the unparsed suffix.
 function boundary(data, at) {
   const esc = data.lastIndexOf('\x1b', at);
@@ -74,10 +126,7 @@ async function checkpoint(t) {
     if (core.coreMouseService.activeEncoding === 'SGR') prefix += '\x1b[?1006h';
     if (core.coreMouseService.activeEncoding === 'SGR_PIXELS') prefix += '\x1b[?1016h';
     if (core.coreService.isCursorHidden) prefix += '\x1b[?25l';
-    const b = core.buffer;
-    if (b.scrollTop || b.scrollBottom !== term.rows - 1) {
-      prefix += '\x1b7\x1b[' + (b.scrollTop + 1) + ';' + (b.scrollBottom + 1) + 'r\x1b8';
-    }
+    prefix += cursorState(term);
     // Keep absolute live offsets stable. Only the literal tail can be
     // resumed incrementally by clients with an older parser.
     t.rawStart = start + pos;

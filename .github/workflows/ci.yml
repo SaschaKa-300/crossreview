@@ -22,6 +22,9 @@ jobs:
       - run: git config --global user.email ci@example.com && git config --global user.name CI
       - run: npm ci
       - run: npm test
+      - name: Check terminal rendering in Chrome
+        if: matrix.os == 'windows-latest' && matrix.node == 24
+        run: npm run test:terminal
       - name: Measure Windows performance
         if: matrix.os == 'windows-latest' && matrix.node == 24
         run: node test/performance.mjs

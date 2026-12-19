@@ -8,6 +8,9 @@ import path from 'node:path';
 import pty from 'node-pty';
 import { cleanEnv, defaultShell, agentLaunchScript, terminalArgs } from './env.js';
 
+const validGrid = (cols, rows) => Number.isInteger(cols) && Number.isInteger(rows) &&
+  cols >= 2 && rows >= 1 && cols <= 1000 && rows <= 500;
+
 /**
  * One persistent terminal per agent. The terminal outlives browser reloads:
  * output is kept as a screen checkpoint and a tail of PTY bytes and replayed when a client reattaches.
@@ -148,7 +151,7 @@ export class TerminalManager {
     return term;
   }
 
-  attach(id, ws, snapshot, resume) {
+  attach(id, ws, snapshot, resume, attachId) {
     const t = this.terms.get(id);
     if (!t) return;
     this.drain(t);
@@ -167,7 +170,7 @@ export class TerminalManager {
     const from = continued ? resume.offset : start;
     const markOffset = t.mark != null && t.mark >= from && t.mark >= (t.rawStart ?? start) ? t.mark - from : null;
     const append = !!snapshot?.data && buffer.startsWith(snapshot.data);
-    ws.send(JSON.stringify({ type: 'replay', id, instance: t.instance, hasOutput: !!t.hasOutput,
+    ws.send(JSON.stringify({ type: 'replay', id, attachId, instance: t.instance, hasOutput: !!t.hasOutput,
       total: t.total, continued, append, orderedResize: true, cols: t.cols, rows: t.rows,
       sizes: append ? [] : replaySizes(t, from),
       data: buffer.slice(append ? snapshot.data.length : from - start),
@@ -176,13 +179,47 @@ export class TerminalManager {
 
   detach(ws) {
     for (const t of this.terms.values()) {
-      if (t.clients.delete(ws) && !t.clients.size) t.detachedAt = Date.now();
+      if (!t.clients.delete(ws)) continue;
+      if (!t.clients.size) t.detachedAt = Date.now();
+      else this.fitClients(t.id);
+    }
+    ws.grids?.clear();
+  }
+
+  // A PTY has one grid even when two windows show the same thread. Use
+  // the largest grid that fits every visible pane. Hidden panes catch up
+  // when they return, without competing resize requests from the browsers.
+  fitClients(id, ws, cols, rows) {
+    const t = this.terms.get(id);
+    if (!t || t.exited) return;
+    if (ws && validGrid(cols, rows)) (ws.grids ??= new Map()).set(id, { cols, rows });
+    let width = Infinity, height = Infinity;
+    for (const client of t.clients) {
+      const size = client.grids?.get(id);
+      if (!size || (client.visible && !client.visible.has(id))) continue;
+      width = Math.min(width, size.cols);
+      height = Math.min(height, size.rows);
+    }
+    if (width !== Infinity) this.resize(id, width, height);
+  }
+
+  setVisible(ws, ids) {
+    const previous = ws.visible;
+    ws.visible = new Set(ids);
+    for (const id of ws.grids?.keys() || []) {
+      if ((previous?.has(id) ?? true) !== ws.visible.has(id)) this.fitClients(id);
     }
   }
 
-  write(id, data) {
+  write(id, data, binary = false) {
     const t = this.terms.get(id);
     if (t && !t.exited) {
+      if (binary) {
+        // X10 coordinates are single bytes. UTF-8 would turn a coordinate
+        // above column 95 into multiple bytes and leak keystrokes to the CLI.
+        if (/^\x1b\[M[\x20-\xff][\x21-\xff]{2}$/.test(data)) t.proc.write(Buffer.from(data, 'latin1'));
+        return;
+      }
       // Terminal replies, focus reports and mouse scrolling aren't drafts.
       if (!/^(?:\x1b\[(?:[IO]|[?>]?[\d;]*(?:[Rc]|\$y)|0n|[468];\d+;\d+t|<\d+;\d+;\d+[Mm])|\x1b\](?:10|11|12);rgb:[\da-f/]+(?:\x07|\x1b\\))+$/i.test(data)) {
         t.edit = (t.edit || 0) + 1;
@@ -234,8 +271,7 @@ export class TerminalManager {
 
   resize(id, cols, rows) {
     const t = this.terms.get(id);
-    if (!t || t.exited || !Number.isInteger(cols) || !Number.isInteger(rows) ||
-        cols < 2 || rows < 1 || cols > 1000 || rows > 500) return;
+    if (!t || t.exited || !validGrid(cols, rows)) return;
     clearTimeout(t.restoreSize);
     t.restoreSize = null;
     if (t.cols === cols && t.rows === rows) return;

@@ -304,6 +304,7 @@ Open ⚙ Settings: the **Agent CLIs** section shows where each CLI was found, as
 
 ```bash
 npm test     # unit tests plus a terminal and server smoke test
+npm run test:terminal       # live terminal and thread switching in installed Chrome
 node test/performance.mjs   # median timings for review tracking, session matching, Git diffs and SQLite search
 ```
 
