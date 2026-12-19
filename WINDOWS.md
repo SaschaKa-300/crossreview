@@ -28,6 +28,13 @@ Press **Ctrl+S** to save. Windows line endings are preserved.
 Use the wheel over the terminal or `Shift+Page Up` and `Shift+Page Down`. Click the down arrow or press
 `Shift+End` to jump back. Choose **Read output** in the pane menu for a wider view. Crossreview records
 terminal sizes with new output so it can replay wrapped lines after switching threads.
+If text overlaps, choose **⋯ → Redraw terminal** in the affected pane or search for it with `Ctrl+K`.
+This requests a fresh screen from the running agent without restarting it.
+
+For the plain `claude` command, Crossreview enables Claude Code’s [fullscreen renderer](https://code.claude.com/docs/en/fullscreen)
+inside the pane and requests full repaints to prevent stale text. Scroll with the wheel and hold `Shift`
+while dragging for terminal selection. Set `"claudeFullscreen": false` in the raw configuration to let
+Claude choose its own renderer the next time it starts.
 
 ## Keeping memory use down
 

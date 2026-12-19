@@ -171,6 +171,7 @@ export function workspace({ $, h, S, setActive, restartPane, stopPane, toast, re
         setActive(pref.order.find((a) => !pref.closed.includes(a)));
       }],
       ['Read output', () => readOutput(id)],
+      !p.stopped && !p.exited && !p.shellOnly && ['Redraw terminal', () => p.redraw()],
       S.loop?.dev && !p.stopped && id !== S.loop.dev && !p.shellOnly && ['Send reply to dev…', () => sendFrom(id)],
       ['Zoom in', () => zoom(id, 1)], ['Zoom out', () => zoom(id, -1)], ['Reset zoom', () => zoom(id, 0)],
       !p.stopped && ['Restart agent', () => restartPane(id)], ['Replace with shell', () => restartPane(id, true)],

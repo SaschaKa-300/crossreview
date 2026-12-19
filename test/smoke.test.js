@@ -42,6 +42,8 @@ test('server starts and serves state', async () => {
     assert.match(page, /repo-switch/);
     const xterm = await fetch(`http://localhost:${port}/vendor/xterm/lib/xterm.mjs`);
     assert.equal(xterm.status, 200);
+    const unicode = await fetch(`http://localhost:${port}/vendor/addon-unicode11/addon-unicode11.mjs`);
+    assert.equal(unicode.status, 200);
     // Requests from other sites are refused.
     const evil = await fetch(`http://localhost:${port}/api/threads`, { method: 'POST', headers: { Origin: 'https://evil.example', 'Content-Type': 'application/json', 'X-Workbench': '1' }, body: '{}' });
     assert.equal(evil.status, 403);

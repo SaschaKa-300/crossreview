@@ -13,6 +13,7 @@ import { schedulePanel } from './schedules.js';
 import { icon } from './icons.js';
 import { Terminal } from '/vendor/xterm/lib/xterm.mjs';
 import { FitAddon } from '/vendor/addon-fit/lib/addon-fit.mjs';
+import { Unicode11Addon } from '/vendor/addon-unicode11/addon-unicode11.mjs';
 import { WebLinksAddon } from '/vendor/addon-web-links/lib/addon-web-links.mjs';
 
 // ---------------------------------------------------------------- helpers
@@ -192,6 +193,9 @@ function connect() {
           if (msg.exited) showExit(pane, msg);
         }
         break;
+      case 'grid':
+        if (pane && !pane.suspended && pane.instance === msg.instance) pane.grid(msg);
+        break;
       case 'mark':
         // Queued behind earlier output, so the marker lands exactly where the prompt was pasted.
         if (pane && !pane.suspended) {
@@ -353,6 +357,8 @@ function buildPanes() {
         brightMagenta: '#dabdff', brightCyan: '#96f0f3', brightWhite: '#f5f7fb',
       },
     });
+    term.loadAddon(new Unicode11Addon());
+    term.unicode.activeVersion = '11';
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.loadAddon(new WebLinksAddon());
@@ -378,18 +384,24 @@ function buildPanes() {
       });
     }
     term.onData((data) => { if (pane.attached && !pane.suspended && !pane.replaying && !pane.stopped) send({ type: 'input', id, data }); });
-    term.onResize((size) => { if (pane.attached && !pane.replaying) pane.resize(size); });
     const pane = { id, term, fit, el, notice, agent, composer: message, marker: null };
     pane.mount = () => {
       if (term.element || pane.disposed) return;
       term.open(body);
+      term._core?._coreBrowserService?.onDprChange?.(() => pane.repaint());
       // xterm 6 starts the scrollbar at height zero when opened after writes.
       // Sync it before restoring a saved scroll position on the next frame.
       if (term.buffer.active.baseY) term._core?._viewport?.queueSync?.();
       term.textarea.addEventListener('focus', () => setActive(agent.id, false));
     };
     S.panes[agent.id] = pane;
-    pane.resize = ({ cols, rows }) => send({ type: 'resize', id, cols, rows });
+    pane.resize = ({ cols, rows }) => send({ type: 'resize', id, instance: pane.instance, cols, rows });
+    pane.redraw = () => {
+      pane.repaint();
+      if (pane.instance && !pane.stopped && !pane.exited && !pane.suspended && !pane.shellOnly) {
+        send({ type: 'redraw', id, instance: pane.instance });
+      }
+    };
     const jump = h('button', { class: 'jump-latest', title: 'Jump to latest (Shift+End)', 'aria-label': 'Jump to latest', hidden: true }, icon('down', 16));
     body.append(jump);
     bindTerminal(pane, id, body, jump, () => readOutput(agent.id));
@@ -474,6 +486,7 @@ function attachPane(id, start = false) {
   const deferred = !start && (S.loop?.phase === 'complete' || (S.config?.startOnDemand &&
     id !== (S.loop?.dev || S.loop?.preferredDev) && !S.loop?.sleeping?.[id]));
   const size = p.prepare(deferred);
+  p.requested = size;
   p.attached = true;
   const resume = p.suspended && !start ? { instance: p.instance, offset: p.offset } : undefined;
   send({ type: 'attach', start, id: p.id, ...size, resume });
@@ -594,6 +607,8 @@ async function readOutput(id) {
     if (!node.isConnected || p.disposed) return;
     reader = new Terminal({ allowProposedApi: true, cols: p.term.cols, rows: p.term.rows,
       scrollback: 10000, reflowCursorLine: true, scrollOnEraseInDisplay: true, disableStdin: true });
+    reader.loadAddon(new Unicode11Addon());
+    reader.unicode.activeVersion = '11';
     preserveHistory(reader, () => true);
     let offset = 0;
     for (const [end, cols, rows] of sizes) {
@@ -2135,6 +2150,7 @@ function commands() {
     ['Schedules and history', 'clock', () => schedules.show()],
     ['Open inbox', 'inbox', inbox.show],
     ['Agent activity', 'terminal', inbox.agents],
+    ['Redraw terminal', 'retry', () => S.panes[S.activeId]?.redraw()],
     ['Layout · side by side', 'columns', () => layout.layout('columns')],
     ['Layout · stacked', 'stack', () => layout.layout('rows')],
     ['Layout · toggle focus', 'expand', () => layout.focus()],

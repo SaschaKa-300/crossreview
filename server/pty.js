@@ -1,3 +1,4 @@
+import { compactScreen } from './screen.js';
 import { decodeTranscript, encodeTranscript, recordSize, replaySizes } from './transcript.js';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -7,14 +8,9 @@ import path from 'node:path';
 import pty from 'node-pty';
 import { cleanEnv, defaultShell, agentLaunchScript, terminalArgs } from './env.js';
 
-const SCROLLBACK_BYTES = 400_000;
-// Trim in batches. Slicing a large concatenated string for every tiny TUI
-// update would copy the whole scrollback on the hot path.
-const TRIM_AT = SCROLLBACK_BYTES + 32768;
-
 /**
  * One persistent terminal per agent. The terminal outlives browser reloads:
- * output is kept in a ring buffer and replayed when a client reattaches.
+ * output is kept as a screen checkpoint and a tail of PTY bytes and replayed when a client reattaches.
  */
 export class TerminalManager {
   constructor(signal = () => {}, saved = () => {}) {
@@ -84,7 +80,7 @@ export class TerminalManager {
     return this.start(id, getSpec());
   }
 
-  start(id, { command, cwd, cols = 100, rows = 30, name, transcript, env: extraEnv = {}, originalCommand, flags, resumed, snapshot }) {
+  start(id, { command, kind, cwd, cols = 100, rows = 30, name, transcript, env: extraEnv = {}, originalCommand, flags, resumed, snapshot }) {
     this.kill(id);
     let previous = '', sizes = [], boundary = '';
     if (transcript) {
@@ -95,7 +91,12 @@ export class TerminalManager {
       } catch (e) { if (e.code !== 'ENOENT') throw e; }
       // Leave any full-screen mode, push the old screen into scrollback, then mark the restart,
       // so the new session draws on a clean screen while the old output stays scrollable.
-      if (previous) boundary = `\x1b[?1049l\x1b[0m${'\r\n'.repeat(rows)}\x1b[90m──── session restarted ${new Date().toLocaleString()} ────\x1b[0m\r\n`;
+      if (previous) {
+        // A killed TUI may have left an incomplete escape, hidden cursor,
+        // mouse capture or scrolling margins behind.
+        boundary = '\x18\x1b[?2026l\x1b[?1049l\x1b[?1000;1002;1003;1004;1006;1016;2004l\x1b[?25h\x1b[r\x1b[999;1H\x1b[0m' +
+          '\r\n'.repeat(rows) + '\x1b[90m──── session restarted ' + new Date().toLocaleString() + ' ────\x1b[0m\r\n';
+      }
     }
     const shell = this.shell();
     const dir = cwd && fs.existsSync(cwd) ? cwd : os.homedir();
@@ -104,7 +105,12 @@ export class TerminalManager {
     const args = terminalArgs(command ? agentLaunchScript(command, name || id) : '');
     const env = cleanEnv(extraEnv);
     const proc = pty.spawn(shell, args, { name: 'xterm-256color', cols, rows, cwd: dir, env });
-    const term = { id, proc, sizes, originalCommand, flags, resumed, startedAt: Date.now(), scrollback: previous, get buffer() { return this.scrollback.slice(-SCROLLBACK_BYTES); }, pending: '', total: previous.length, transcript, dirty: false, mark: null, clients: new Set(), cols, rows, cwd: dir, command, exited: false, lastOutput: Date.now() };
+    const term = {
+      id, proc, sizes, originalCommand, kind, flags, resumed, startedAt: Date.now(),
+      scrollback: previous, get buffer() { return this.scrollback; },
+      pending: '', total: previous.length, transcript, dirty: false, mark: null,
+      clients: new Set(), cols, rows, cwd: dir, command, exited: false, lastOutput: Date.now(),
+    };
     term.instance = randomUUID();
     recordSize(term);
     proc.onData((data) => {
@@ -117,7 +123,7 @@ export class TerminalManager {
       if (boundary) { data = boundary + data; boundary = ''; }
       term.scrollback += data;
       term.total += data.length;
-      if (term.scrollback.length > TRIM_AT) term.scrollback = term.buffer;
+      compactScreen(term);
       term.lastOutput = Date.now();
       term.dirty = true;
       if (term.clients.size) {
@@ -156,13 +162,14 @@ export class TerminalManager {
     // escape sequence. Only continue the same process with a gap-free suffix.
     // Offsets are JS string lengths, as in recordSize and the review marker.
     const continued = !snapshot && !t.exited && resume?.instance === t.instance &&
-      Number.isSafeInteger(resume?.offset) && resume.offset >= start && resume.offset <= t.total &&
+      Number.isSafeInteger(resume?.offset) && resume.offset >= (t.rawStart ?? start) && resume.offset <= t.total &&
       resume.offset >= t.sizes[0][0];
     const from = continued ? resume.offset : start;
-    const markOffset = t.mark != null && t.mark >= from ? t.mark - from : null;
+    const markOffset = t.mark != null && t.mark >= from && t.mark >= (t.rawStart ?? start) ? t.mark - from : null;
     const append = !!snapshot?.data && buffer.startsWith(snapshot.data);
     ws.send(JSON.stringify({ type: 'replay', id, instance: t.instance, hasOutput: !!t.hasOutput,
-      total: t.total, continued, append, sizes: append ? [] : replaySizes(t, from),
+      total: t.total, continued, append, orderedResize: true, cols: t.cols, rows: t.rows,
+      sizes: append ? [] : replaySizes(t, from),
       data: buffer.slice(append ? snapshot.data.length : from - start),
       exited: t.exited, exitCode: t.exitCode, shellOnly: !t.command, cwd: t.cwd, markOffset }));
   }
@@ -177,7 +184,7 @@ export class TerminalManager {
     const t = this.terms.get(id);
     if (t && !t.exited) {
       // Terminal replies, focus reports and mouse scrolling aren't drafts.
-      if (!/^(?:\x1b\[(?:[IO]|[?>]?[\d;]*[Rc]|<\d+;\d+;\d+[Mm])|\x1b\](?:10|11|12);rgb:[\da-f/]+(?:\x07|\x1b\\))+$/i.test(data)) {
+      if (!/^(?:\x1b\[(?:[IO]|[?>]?[\d;]*(?:[Rc]|\$y)|0n|[468];\d+;\d+t|<\d+;\d+;\d+[Mm])|\x1b\](?:10|11|12);rgb:[\da-f/]+(?:\x07|\x1b\\))+$/i.test(data)) {
         t.edit = (t.edit || 0) + 1;
         t.lastInput = Date.now();
         t.draft = !/[\r\x03\x15]$/.test(data);
@@ -212,14 +219,35 @@ export class TerminalManager {
     return true;
   }
 
+  // Ask the running TUI to render a new frame without sending keystrokes.
+  // Restore from the server even if the browser leaves during the redraw.
+  redraw(id) {
+    const t = this.terms.get(id);
+    if (!t?.command || t.exited || t.restoreSize) return;
+    const { cols, rows } = t;
+    this.resize(id, cols < 1000 ? cols + 1 : cols - 1, rows);
+    if (t.cols === cols) return;
+    t.restoreSize = setTimeout(() => {
+      if (this.terms.get(id) === t) this.resize(id, cols, rows);
+    }, 120);
+  }
+
   resize(id, cols, rows) {
     const t = this.terms.get(id);
-    if (!t || t.exited || !cols || !rows) return;
+    if (!t || t.exited || !Number.isInteger(cols) || !Number.isInteger(rows) ||
+        cols < 2 || rows < 1 || cols > 1000 || rows > 500) return;
+    clearTimeout(t.restoreSize);
+    t.restoreSize = null;
     if (t.cols === cols && t.rows === rows) return;
+    // Send all bytes from the old grid before announcing the next one.
+    this.drain(t);
     try { t.proc.resize(cols, rows); } catch { return; }
     t.cols = cols;
     t.rows = rows;
     recordSize(t);
+    compactScreen(t);
+    const frame = JSON.stringify({ type: 'grid', id, instance: t.instance, cols, rows });
+    for (const c of t.clients) if (c.readyState === 1) c.send(frame);
     if (t.total) t.dirty = true;
   }
 
@@ -234,6 +262,8 @@ export class TerminalManager {
       } catch { if (requireSave) return false; }
     }
     clearTimeout(t.timer);
+    clearTimeout(t.restoreSize);
+    t.exited = true;
     t.clients.clear();
     try { t.proc.kill(); } catch {}
     this.terms.delete(id);

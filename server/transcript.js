@@ -19,7 +19,6 @@ export function recordSize(t) {
   if (last && last[1] === t.cols && last[2] === t.rows) return;
   if (last?.[0] === t.total) t.sizes.pop();
   t.sizes.push([t.total, t.cols, t.rows]);
-  if (t.sizes.length > 64) t.sizes.shift();
 }
 
 export function replaySizes(t, first = t.total - t.buffer.length) {

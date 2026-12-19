@@ -97,7 +97,26 @@ export function bindTerminal(p, id, body, jump, readOutput) {
   let historyOnly = false;
   // Keep normal scrollback on redraw. Live full-screen TUIs and replacement
   // shells must still be able to switch buffers.
-  if (agy) preserveHistory(term, () => historyOnly, () => !p.shellOnly);
+  if (p.agent) preserveHistory(term, () => historyOnly, () => !p.shellOnly);
+  // xterm 6 queues scrollbar updates behind a paint. After a hidden resize
+  // the scrollbar may still be clamped to the old height (even zero).
+  function syncScroll() {
+    const viewport = term._core?._viewport;
+    if (!viewport?._sync) return;
+    viewport._latestYDisp = undefined;
+    viewport._sync();
+  }
+  function scroll(rows) {
+    const b = term.buffer.active;
+    const target = Math.max(0, Math.min(b.baseY, b.viewportY + rows));
+    if (target === b.viewportY) return;
+    term.scrollToLine(target);
+    if (b.viewportY !== target) {
+      syncScroll();
+      term.scrollToLine(target);
+    }
+    update();
+  }
   const update = () => {
     if (p.replaying) return;
     const b = term.buffer.active;
@@ -106,7 +125,7 @@ export function bindTerminal(p, id, body, jump, readOutput) {
   };
   term.onScroll(update);
   term.buffer.onBufferChange(update);
-  jump.onclick = () => { term.scrollToBottom(); term.focus(); };
+  jump.onclick = () => { scroll(Infinity); term.focus(); };
 
   // With mouse reporting enabled xterm normally forwards wheel input to the
   // CLI, which can move the prompt history instead of the visible viewport.
@@ -137,7 +156,7 @@ export function bindTerminal(p, id, body, jump, readOutput) {
     remainder += amount;
     const rows = Math.trunc(remainder);
     remainder -= rows;
-    if (rows) term.scrollLines(rows);
+    if (rows) scroll(rows);
   }, { capture: true, passive: false });
   body.addEventListener('keydown', (e) => {
     if (!e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || p.replaying) return;
@@ -147,12 +166,34 @@ export function bindTerminal(p, id, body, jump, readOutput) {
     e.preventDefault();
     e.stopPropagation();
     if (term.buffer.active.type === 'alternate') { readOutput(); return; }
-    if (key === 'Home') term.scrollToTop();
-    else if (key === 'End') term.scrollToBottom();
-    else term.scrollPages(key === 'PageUp' ? -1 : 1);
+    if (key === 'Home') scroll(-Infinity);
+    else if (key === 'End') scroll(Infinity);
+    else if (!term.buffer.normal.baseY && key === 'PageUp' && !p.shellOnly) readOutput();
+    else scroll((term.rows - 1) * (key === 'PageUp' ? -1 : 1));
   }, true);
 
   const hasLayout = () => !document.hidden && body.clientWidth && body.clientHeight;
+  // The fit add-on divides by an already-rounded canvas size. At fractional
+  // Windows zoom the same pane can then alternate between two row counts.
+  const propose = fit.proposeDimensions.bind(fit);
+  fit.proposeDimensions = () => {
+    const renderer = term._core?._renderService;
+    const dims = renderer?.dimensions;
+    if (!dims || !hasLayout()) return propose();
+    // A cached pane can move to another display without a CSS resize.
+    // Never divide old device measurements by the new display scale.
+    if (Math.abs(dims.device.canvas.height / devicePixelRatio - dims.css.canvas.height) > 0.51) {
+      renderer.handleDevicePixelRatioChange?.();
+    }
+    const cell = renderer.dimensions.device.cell;
+    if (!cell.width || !cell.height) return propose();
+    const { width, height } = body.getBoundingClientRect();
+    const gutter = term.options.overviewRuler?.width || 14;
+    return {
+      cols: Math.max(2, Math.min(1000, Math.floor((Math.floor(width) - gutter) * devicePixelRatio / cell.width))),
+      rows: Math.max(1, Math.min(500, Math.floor(Math.floor(height) * devicePixelRatio / cell.height))),
+    };
+  };
   // A grid from an identical pane lets us replay before opening xterm's DOM
   // renderer. Keep only dimensions, never another thread's terminal or text.
   let measured = false;
@@ -181,12 +222,35 @@ export function bindTerminal(p, id, body, jump, readOutput) {
   fit.fit = () => {
     if (p.suspended || p.replaying || !hasLayout()) return;
     const dims = fit.proposeDimensions();
-    if (!dims || (dims.cols === term.cols && dims.rows === term.rows)) return;
+    if (!dims) return;
+    if (p.orderedResize && p.attached && !p.stopped && !p.exited) {
+      if (p.requested?.cols !== dims.cols || p.requested?.rows !== dims.rows) {
+        p.requested = dims;
+        p.resize(dims);
+      }
+      return;
+    }
+    if (dims.cols === term.cols && dims.rows === term.rows) return;
     const place = anchor(term);
     measure();
+    syncScroll();
     if (place) restore(term, place);
     update();
   };
+
+  // Resize in stream order. The server flushes the old grid's output before
+  // this frame, and the empty write waits for xterm to parse those bytes.
+  p.grid = ({ cols, rows }) => p.afterReplay(() => {
+    term.write('', () => {
+      if (p.disposed || (term.cols === cols && term.rows === rows)) return;
+      const place = anchor(term);
+      term.resize(cols, rows);
+      syncScroll();
+      if (place) restore(term, place);
+      update();
+      p.repaint();
+    });
+  });
 
   // A window can return with stale rows even when the grid hasn't changed.
   // Wait for layout and all previously queued writes, then redraw just the
@@ -201,6 +265,8 @@ export function bindTerminal(p, id, body, jump, readOutput) {
         frame = undefined;
         if (!canPaint()) return;
         fit.fit();
+        syncScroll();
+        update();
         term.refresh(0, term.rows - 1);
       });
     });
@@ -251,11 +317,13 @@ export function bindTerminal(p, id, body, jump, readOutput) {
   p.afterReplay = (fn) => p.replaying ? pending.push(fn) : fn();
   p.replay = (msg, done) => {
     p.suspended = false;
+    p.orderedResize = !!msg.orderedResize;
     if (agy) term.options.scrollOnEraseInDisplay = !p.shellOnly;
     if (msg.append) {
       p.afterReplay(() => {
         historyOnly = false;
         term.options.disableStdin = false;
+        if (msg.orderedResize) p.grid(msg);
         if (msg.data) term.write(msg.data);
         p.repaint();
         done?.();
@@ -290,7 +358,7 @@ export function bindTerminal(p, id, body, jump, readOutput) {
         return;
       }
       p.mount();
-      const target = hasLayout() && fit.proposeDimensions();
+      const target = !p.orderedResize && hasLayout() && fit.proposeDimensions();
       if (target) term.resize(target.cols, target.rows);
       p.replaying = false;
       term.options.disableStdin = historyOnly || !!p.exited;
@@ -298,6 +366,7 @@ export function bindTerminal(p, id, body, jump, readOutput) {
       const place = !msg.continued && positions.get(id);
       requestAnimationFrame(() => {
         if (p.disposed || token !== generation) return;
+        syncScroll();
         restore(term, place);
         update();
       });

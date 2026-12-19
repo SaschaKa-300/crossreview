@@ -664,6 +664,113 @@ test('reattaching to a live terminal resumes inside a redraw and preserves marke
   }
 });
 
+test('long terminal recordings preserve static cells, alternate screen, wheel encoding and live offsets', async t => {
+  const { default: xterm } = await import('@xterm/xterm');
+  const { compactScreen, useUnicode } = await import('../server/screen.js');
+  const { TerminalManager } = await import('../server/pty.js');
+  const manager = new TerminalManager();
+  clearInterval(manager.flusher);
+  const id = 'thread|agent', instance = 'live';
+  const history = Array.from({ length: 400 }, (_, i) => 'history ' + i + '\r\n').join('');
+  const modes = '\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?2004h\x1b[?25l';
+  const progress = '\x1b[8;1H\x1b[2KWorking...'.repeat(32000);
+  const data = history + modes + '\x1b[HHEADER\r\n' + 'x'.repeat(38) + '🚀Z' + progress;
+  const events = [];
+  const pane = { id, instance, command: 'claude', cols: 40, rows: 15, clients: new Set(),
+    proc: { pause: () => events.push('pause'), resume: () => events.push('resume') },
+    scrollback: data, get buffer() { return this.scrollback; }, total: data.length, sizes: [[0, 40, 15]] };
+  manager.terms.set(id, pane);
+  const saving = compactScreen(pane);
+  const extra = progress + '\x1b[8;1H\x1b[2KFinished';
+  pane.scrollback += extra;
+  pane.total += extra.length;
+  assert.equal(compactScreen(pane), saving);
+  await saving;
+  assert.deepEqual(events, ['pause', 'resume']);
+  assert.equal(pane.total, data.length + extra.length);
+  assert.ok(pane.rawStart > data.length && pane.buffer.length < 560000);
+  let replay;
+  const ws = { send: frame => { replay = JSON.parse(frame); } };
+  manager.attach(id, ws, null, { instance, offset: pane.total - 8 });
+  assert.equal(replay.continued, true);
+  assert.equal(replay.data, 'Finished');
+  manager.attach(id, ws, null, { instance, offset: pane.rawStart - 1 });
+  assert.equal(replay.continued, false);
+  assert.deepEqual(replay.sizes, [[0, 40, 15]]);
+  const term = new xterm.Terminal({ allowProposedApi: true, cols: 40, rows: 15 });
+  t.after(() => term.dispose());
+  useUnicode(term);
+  await new Promise(resolve => term.write(replay.data, resolve));
+  assert.equal(term.buffer.normal.getLine(0).translateToString(true), 'history 0');
+  assert.equal(term.buffer.active.type, 'alternate');
+  assert.equal(term.buffer.active.getLine(0).translateToString(true), 'HEADER');
+  assert.equal(term.buffer.active.getLine(2).translateToString(true), 'Z');
+  assert.equal(term.buffer.active.getLine(7).translateToString(true), 'Finished');
+  assert.equal(term.modes.bracketedPasteMode, true);
+  assert.equal(term.modes.mouseTrackingMode, 'vt200');
+  assert.equal(term._core.coreMouseService.activeEncoding, 'SGR');
+  assert.equal(term._core.coreService.isCursorHidden, true);
+});
+
+test('frequent terminal resizes compact old grids without losing a partial escape or later changes', async () => {
+  const { compactScreen } = await import('../server/screen.js');
+  const { replaySizes } = await import('../server/transcript.js');
+  const data = '\x1b[HHEADER' + '\x1b[4;1HWorking'.repeat(65) + '\x1b[';
+  const sizes = Array.from({ length: 65 }, (_, i) => [i ? 9 + 13 * i : 0, 60 + (i % 2), 20]);
+  const p = { scrollback: data, get buffer() { return this.scrollback; }, total: data.length, sizes };
+  const saving = compactScreen(p);
+  p.sizes.push([p.total, 100, 30]);
+  p.scrollback += '2K';
+  p.total += 2;
+  await saving;
+  assert.ok(p.buffer.includes('HEADER'));
+  assert.ok(p.buffer.endsWith('\x1b[2K'));
+  assert.ok(p.sizes.length < 64);
+  assert.deepEqual(replaySizes(p).at(-1), [p.buffer.length - 2, 100, 30]);
+});
+
+test('terminal mode reports and wheel events reach the agent without blocking the message box', async () => {
+  const { TerminalManager } = await import('../server/pty.js');
+  const manager = new TerminalManager();
+  clearInterval(manager.flusher);
+  const sent = [];
+  const pane = { command: 'claude', proc: { write: data => sent.push(data) } };
+  manager.terms.set('tab', pane);
+  const reports = ['\x1b[?2026;2$y', '\x1b[0n', '\x1b[8;30;120t', '\x1b[<64;32;16M'];
+  for (const data of reports) manager.write('tab', data);
+  assert.deepEqual(sent, reports);
+  assert.ok(!pane.draft);
+  manager.write('tab', 'actual draft');
+  manager.write('tab', reports[0]);
+  assert.equal(pane.draft, true);
+  assert.equal(pane.edit, 1);
+});
+
+test('terminal resize orders pending bytes before grid changes and real layout supersedes redraw', async () => {
+  const { TerminalManager } = await import('../server/pty.js');
+  const manager = new TerminalManager();
+  clearInterval(manager.flusher);
+  const events = [];
+  const ws = { readyState: 1, send(msg) {
+    const m = JSON.parse(msg);
+    events.push(m.type === 'grid' ? [m.instance, m.cols, m.rows] : m.data);
+  } };
+  const pane = { id: 'tab', instance: 'live', command: 'agent', cols: 80, rows: 30, clients: new Set([ws]),
+    total: 3, scrollback: 'old', pending: 'old', sizes: [[0, 80, 30]], proc: { resize() {} } };
+  manager.terms.set('tab', pane);
+  manager.resize('tab', 90, 32);
+  pane.pending = 'new';
+  pane.total += 3;
+  pane.scrollback += 'new';
+  manager.drain(pane);
+  assert.deepEqual(events, ['old', ['live', 90, 32], 'new']);
+  assert.deepEqual(pane.sizes, [[0, 80, 30], [3, 90, 32]]);
+  manager.redraw('tab');
+  manager.resize('tab', 100, 34);
+  await new Promise(resolve => setTimeout(resolve, 180));
+  assert.deepEqual(events.slice(3), [['live', 91, 32], ['live', 100, 34]]);
+});
+
 test('recent live panes are bounded by count and scrollback, released on close and isolated by agent', async () => {
   const { recentPanes } = await import('../public/terminal-view.js');
   const cache = recentPanes(), agent = { id: 'dev' };
@@ -764,6 +871,14 @@ test('terminal replay reuses only measured grids and mounts before live writes',
   palette.replay({ data: '\x1b]11;#000000\x07', sizes: [[0, 86, 25]] });
   assert.equal(palette.calls[0], 'mount');
   palette.dispose();
+  const moved = make();
+  const dimensions = { device: { cell: { width: 8, height: 16 }, canvas: { height: 384 } },
+    css: { canvas: { height: 384 } } };
+  moved.term._core = { _renderService: { dimensions, handleDevicePixelRatioChange() {
+    dimensions.device = { cell: { width: 10, height: 20 }, canvas: { height: 480 } };
+  } } };
+  assert.deepEqual(moved.fit.proposeDimensions(), { cols: 85, rows: 28 });
+  moved.dispose();
 });
 
 test('switching mid-escape keeps the full-screen buffer and orders catch-up before new output', async t => {
@@ -793,7 +908,12 @@ test('switching mid-escape keeps the full-screen buffer and orders catch-up befo
   assert.equal(term.modes.bracketedPasteMode, true);
   assert.equal(term.buffer.active.getLine(0).translateToString(true), 'Still working');
   assert.equal(term.buffer.active.getLine(14).translateToString(true), 'Next step');
-  await new Promise(done => p.replay({ data: 'Replacement', sizes }, done));
+  p.write('\x1b[16;65HX');
+  p.grid({ cols: 74, rows: 31 });
+  p.write('\x1b[16;74HY');
+  await new Promise(done => term.write('', done));
+  assert.equal(term.buffer.active.getLine(15).translateToString(true).trim(), 'X        Y');
+  await new Promise(done => p.replay({ data: 'Replacement', orderedResize: true, sizes }, done));
   assert.equal(term.buffer.active.type, 'normal');
   assert.equal(term.buffer.active.getLine(0).translateToString(true), 'Replacement');
 });

@@ -19,7 +19,7 @@ import { repoStatus, fileDiff, isInside } from './git.js';
 import { describe, expression } from './schedule-text.js';
 import { Scheduler, previewCron } from './scheduler.js';
 import { JobRunner } from './jobs.js';
-import { AGY_ENV, defaultShell, COMMIT_COMMAND, resolveCommand, clearResolveCache, candidatesFor, inheritedAgentVars, summarizeVars, loginWhich } from './env.js';
+import { AGY_ENV, IS_WIN, defaultShell, COMMIT_COMMAND, resolveCommand, clearResolveCache, candidatesFor, inheritedAgentVars, summarizeVars, loginWhich } from './env.js';
 import { usageFor, kindOf, claudeLaunchExtras } from './usage.js';
 import { reveal, revealTarget } from './reveal.js';
 import { pickFolders } from './picker.js';
@@ -102,6 +102,7 @@ function launchSpec(agent, ws, shellOnly = false, expected) {
   // Pick up the conversation this pane had before (after a restart or reopening a closed thread).
   spec.originalCommand = agent.command;
   const kind = kindOf(agent.command);
+  spec.kind = kind;
   if (kind === 'agy') Object.assign(spec.env, AGY_ENV);
   spec.flags = roleFlags(agent, !ws.thread.dev || agent.id === ws.thread.dev ? 'dev' : 'review');
   if (expected && cfg.resumeSessions === false) throw new Error('Session resume is disabled.');
@@ -116,6 +117,13 @@ function launchSpec(agent, ws, shellOnly = false, expected) {
   }
   spec.command += spec.flags;
   if (kind === 'claude') {
+    // ConPTY can leave stale cells after incremental fullscreen repaints.
+    if (IS_WIN) {
+      spec.env.CLAUDE_CODE_ALT_SCREEN_FULL_REPAINT = process.env.CLAUDE_CODE_ALT_SCREEN_FULL_REPAINT ?? '1';
+      if (cfg.claudeFullscreen !== false && !splitCommand(agent.command).rest.trim()) {
+        spec.env.CLAUDE_CODE_NO_FLICKER = process.env.CLAUDE_CODE_NO_FLICKER ?? '1';
+      }
+    }
     spec.env.AW_PANE_SESSION_FILE = paneSessionFile(tid);
     if (cfg.trackUsage !== false) {
       const x = claudeLaunchExtras();
@@ -228,6 +236,7 @@ app.use(express.static(path.join(ROOT, 'public')));
 app.use('/vendor/dompurify', express.static(path.join(ROOT, 'node_modules/dompurify/dist')));
 app.use('/vendor/magick', express.static(path.join(ROOT, 'node_modules/@imagemagick/magick-wasm/dist')));
 app.use('/vendor/xterm', express.static(path.join(ROOT, 'node_modules/@xterm/xterm')));
+app.use('/vendor/addon-unicode11', express.static(path.join(ROOT, 'node_modules/@xterm/addon-unicode11/lib')));
 app.use('/vendor/addon-fit', express.static(path.join(ROOT, 'node_modules/@xterm/addon-fit')));
 app.use('/vendor/addon-web-links', express.static(path.join(ROOT, 'node_modules/@xterm/addon-web-links')));
 
@@ -633,7 +642,8 @@ async function renderedReview(ws, id, key) {
   const tid = termId(ws, id);
   const term = terms.terms.get(tid);
   const scoped = !!key && term?.reviewId === key && term.reviewMark != null;
-  const offset = scoped ? Math.max(0, term.reviewMark - term.total + term.buffer.length) : 0;
+  const offset = scoped && term.reviewMark >= (term.rawStart ?? 0)
+    ? Math.max(0, term.reviewMark - term.total + term.buffer.length) : 0;
   const recording = await terms.transcript(tid, transcriptPath(ws.key, id)).catch(() => ({ data: '' }));
   const output = await reviewOutput(recording, offset).catch(() => terminalOutput(recording.data.slice(offset)));
   return { scoped, output, marked: markedReview(output, key) };
@@ -1038,7 +1048,14 @@ wss.on('connection', (ws) => {
         noteTyping(term, msg.data, waiting);
         break;
       }
-      case 'resize': terms.resize(msg.id, msg.cols, msg.rows); break;
+      case 'redraw':
+      case 'resize': {
+        const term = terms.terms.get(msg.id);
+        if (!term?.clients.has(ws) || (msg.instance && term.instance !== msg.instance)) break;
+        if (msg.type === 'redraw') terms.redraw(msg.id);
+        else terms.resize(msg.id, msg.cols, msg.rows);
+        break;
+      }
     }
   });
   ws.on('close', () => { clients.delete(ws); terms.detach(ws); changes.subscribe(ws, []); });

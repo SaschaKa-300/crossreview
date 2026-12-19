@@ -170,9 +170,13 @@ Scroll up in a pane to read earlier output. Use `Shift+Page Up` and `Shift+Page 
 Click the down arrow or press `Shift+End` to return to the latest output. The pane menu’s **Read output**
 opens a wider, selectable copy. Full-screen applications can replace earlier text, so recovery is limited
 to what remains in the terminal and its saved output.
+If a pane shows overlapping text, choose **⋯ → Redraw terminal** to ask the running agent for a fresh
+screen without restarting it. You can also find this action with `Ctrl+K` (`⌘K` on Mac).
 
 Crossreview launches the plain `codex` command with `--no-alt-screen` for native scrollback. Custom command
 arguments are left alone. Set `"codexInline": false` in the raw configuration to opt out.
+On Windows, the plain `claude` command uses Claude Code’s [fullscreen renderer](https://code.claude.com/docs/en/fullscreen)
+inside its pane with full repaints. Set `"claudeFullscreen": false` to let Claude choose its renderer.
 
 ## Memory and history
 
@@ -188,8 +192,9 @@ limit is therefore a target. Use **Stop agent…** to end a process yourself, or
 
 For quick switches, the browser keeps up to six recently viewed live terminal screens for three minutes,
 with a combined limit of 2.5 million terminal cells. They receive no background output. On return, Crossreview
-fills in the missed output if the same process is running and the gap fits in its 400,000-character history.
-Otherwise it rebuilds the view from the available history.
+fills in missed output if the same process is running and the gap fits in the recent output.
+For longer gaps it restores a saved screen, terminal modes and recent scrollback, then replays newer
+output at the original pane sizes.
 
 Return to a sleeping thread to resume it. A completed thread opens read-only until you choose **Reopen** or start
 a pane. The **Threads** tab loads history in pages of 40. The first search after upgrading may take longer

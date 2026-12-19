@@ -100,9 +100,11 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     const id = `${thread.id}|fake`;
     sock = new WebSocket(`ws://127.0.0.1:${port}/ws`, { origin: base });
     let out = '', instance, continuation;
+    const grids = [];
     sock.on('message', (m) => {
       const x = JSON.parse(m);
       if (x.type === 'replay' && x.id === id) instance = x.instance;
+      if (x.type === 'grid' && x.id === id) grids.push([x.instance, x.cols, x.rows]);
       if (x.type === 'replay' && x.continued) continuation = x;
       if (x.type === 'output' || x.data) out += x.data || '';
     });
@@ -136,6 +138,11 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     sock.send(JSON.stringify({ type: 'input', id, data: '\r' }));
     await until(() => out.includes('you said: unfinished'), 10000, 'direct terminal submission');
     assert.ok(!out.includes('keep separate'));
+    // Request a real redraw without sending an input character to the agent.
+    sock.send(JSON.stringify({ type: 'resize', id, instance: 'stale', cols: 40, rows: 20 }));
+    sock.send(JSON.stringify({ type: 'redraw', id, instance }));
+    await until(() => grids.length >= 2, 5000, 'terminal redraw');
+    assert.deepEqual(grids, [[instance, 101, 30], [instance, 100, 30]]);
     // A picture pasted onto the pane is saved and its path is handed to the agent.
     const up = await fetch(`${base}/api/attachment?id=${encodeURIComponent(id)}&name=image.png`, { method: 'POST', headers: { ...H, 'Content-Type': 'image/png' }, body: Buffer.from([0x89, 0x50, 0x4e, 0x47]) });
     const att = await up.json();

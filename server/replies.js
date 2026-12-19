@@ -1,3 +1,4 @@
+import { useUnicode } from './screen.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -162,6 +163,7 @@ export async function reviewOutput({ data, sizes = [] }, offset = 0) {
     cols: Math.min(cols, 1000), rows: Math.min(rows, 500),
   });
   try {
+    useUnicode(term);
     preserveHistory(term, () => true);
     // Some CLIs erase the last page just before leaving full-screen mode.
     // Retain one page, never a stack of intermediate repaints.
