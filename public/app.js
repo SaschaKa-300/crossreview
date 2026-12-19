@@ -1927,7 +1927,11 @@ function renderThreadTabs() {
     const tab = old?.thread === t && old.dev === dev ? old.el : makeTab(t, dev);
     tab.classList.toggle('on', t.id === S.thread);
     if (old && old.el !== tab) old.el.replaceWith(tab);
-    S.threadTabs.set(t.id, { el: tab, thread: t, dev });
+    if (tab === old?.el) S.threadTabs.set(t.id, old);
+    else {
+      S.threadTabs.set(t.id, { el: tab, thread: t, dev, hint: tab.title });
+      inbox.updateTab(t.id);
+    }
   }
   for (const [id, { el }] of prev) if (!S.threadTabs.has(id)) el.remove();
   let next = bar.firstChild;
@@ -1938,12 +1942,10 @@ function renderThreadTabs() {
   S.threadTabs.get(S.thread)?.el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 
   function makeTab(t, dev) {
-    const live = inbox.busy(t.id);
     return h('div', { class: 'ttab', title: `${t.title || 'Untitled thread'}\nDev: ${dev?.name || t.dev || 'First message'} · round ${t.round} · ${t.phase}\nRight-click to rename or delete`, onclick: () => selectThread(t.id), oncontextmenu: (e) => threadMenu(t, e) },
-      h('span', { class: 'cdot', style: { width: '7px', height: '7px', borderRadius: '50%', background: dev?.color || '#888' } }),
+      h('span', { class: 'cdot', style: { background: dev?.color || '#888' } }),
       h('span', { class: 'tt' }, t.title || 'Untitled thread'),
       t.round > 1 || t.phase !== 'implementing' ? h('span', { class: 'tr' }, `R${t.round}`) : null,
-      h('span', { class: live ? 'live' : 'live hidden', title: 'Agent working' }),
       h('button', { class: 'tx', title: 'Close thread (stops its agents; it stays in Threads history)', onclick: (e) => { e.stopPropagation(); closeThread(t.id); } }, icon('close', 14)));
   }
 }

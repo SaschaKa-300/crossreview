@@ -181,7 +181,7 @@ export class TerminalManager {
         t.edit = (t.edit || 0) + 1;
         t.lastInput = Date.now();
         t.draft = !/[\r\x03\x15]$/.test(data);
-        this.signal(id, 'input', data);
+        if (t.command) this.signal(id, 'input', data);
       }
       t.proc.write(data);
     }

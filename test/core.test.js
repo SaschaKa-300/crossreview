@@ -303,6 +303,50 @@ test('inbox survives reload, recognizes split prompts and deduplicates reviews',
   assert.equal(make().events.length, 0);
 });
 
+test('thread activity follows all agents, including background reviews, waits and interruptions', async () => {
+  const { Activity } = await import('../server/activity.js');
+  const { attention } = await import('../public/attention.js');
+  const agents = [{ id: 'dev', name: 'Claude Code' }, { id: 'check', name: 'Codex' }];
+  const dot = {
+    classList: { toggle(key, on) { dot[key] = on; } },
+    setAttribute(k, v) { this[k] = v; }, removeAttribute(k) { delete this[k]; },
+  };
+  const tab = { el: {}, hint: 'First task' };
+  const S = { agents, thread: 'other', threadTabs: new Map([['t', tab]]) };
+  const inbox = attention({ S, $: (sel) => sel === '.cdot' ? dot : {} });
+  const thread = { id: 't', phase: 'reviewing', reviewers: ['check'], round: 1,
+    history: [{ kind: 'review', round: 1, at: 1, reviewId: '1234abcd', terminalOnly: true }] };
+  const a = new Activity(path.join(home, 'tab-inbox.json'), msg => {
+    if (msg.type === 'activity') inbox.receive(msg);
+  }, { t: thread });
+  const dev = 't|dev', check = 't|check';
+  a.signal(dev, 'start');
+  a.signal(check, 'start');
+  a.beginReview(check, '1234abcd');
+  a.tick();
+  assert.equal(dot.live, false);
+  a.signal(dev, 'input', '\r');
+  a.signal(check, 'input', '\r');
+  assert.equal(dot.live, true);
+  assert.equal(dot['aria-label'], 'Claude Code working · Codex reviewing');
+  assert.equal(inbox.busy('other'), false);
+  a.signal(dev, 'output', 'Do you want to proceed?');
+  assert.equal(dot.live, true);
+  assert.equal(tab.el.title, 'Codex reviewing\nFirst task');
+  a.signal(check, 'input', '\x03');
+  a.tick();
+  assert.equal(dot.live, false);
+  assert.equal(tab.el.title, tab.hint);
+  a.signal(dev, 'input', 'y');
+  assert.equal(dot.live, true);
+  a.signal(dev, 'stop');
+  assert.equal(dot.live, false);
+  a.signal(check, 'input', '\r');
+  a.signal(check, 'output', 'Review 1234abcd\r\nDone\r\nEnd review 1234abcd\r\n');
+  assert.equal(dot.live, false);
+  assert.equal(dot['aria-label'], undefined);
+});
+
 test('file previews format Markdown and select HTML by extension', async () => {
   const { preview } = await import('../server/preview.js');
   const md = preview('Review.MD', '# Results\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n- [x] **done**\n\n```js\nx < y\n```');

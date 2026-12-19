@@ -75,13 +75,31 @@ export function attention({ $, h, S, api, modal, toast, selectThread, setActive,
     render();
   }
 
-  const busy = (thread) => S.agents.some(({ id }) => {
+  function activeState(thread, id) {
     const state = states[thread + '|' + id];
-    return state === 'working' || state === 'reviewing';
-  });
+    return state === 'working' || state === 'reviewing' ? state : null;
+  }
+  const busy = (thread) => S.agents.some(({ id }) => activeState(thread, id));
   function updateTab(thread) {
     const tab = S.threadTabs.get(thread);
-    if (tab) $('.live', tab.el).classList.toggle('hidden', !busy(thread));
+    if (!tab) return;
+    const active = [];
+    for (const { id, name } of S.agents) {
+      const state = activeState(thread, id);
+      if (state) active.push(name + ' ' + state);
+    }
+    const dot = $('.cdot', tab.el);
+    dot.classList.toggle('live', active.length > 0);
+    if (active.length) {
+      const detail = active.join(' · ');
+      dot.setAttribute('role', 'img');
+      dot.setAttribute('aria-label', detail);
+      tab.el.title = detail + '\n' + tab.hint;
+    } else {
+      dot.removeAttribute('role');
+      dot.removeAttribute('aria-label');
+      tab.el.title = tab.hint;
+    }
   }
 
   function status() {
@@ -133,5 +151,5 @@ export function attention({ $, h, S, api, modal, toast, selectThread, setActive,
   }
   $('#btn-inbox').onclick = show;
   $('#agent-summary').onclick = show;
-  return { receive, load, status, show, busy, agents, reviewed: (id) => states[id] === 'reviewed' };
+  return { receive, load, status, show, busy, updateTab, agents, reviewed: (id) => states[id] === 'reviewed' };
 }

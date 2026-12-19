@@ -77,7 +77,8 @@ export class Activity {
     s.answer = '';
     s.overlap = '';
     s.tail = '';
-    this.set(id, 'reviewing');
+    // Pasting can leave an editable draft. The PTY reports Enter separately.
+    this.set(id, 'idle');
   }
 
   save(event) {
@@ -137,7 +138,8 @@ export class Activity {
     if (kind === 'input' && (/[\r\x03]/.test(value) || value === '\x1b' || (s.state === 'waiting' && /^[yn]$/i.test(value)))) {
       s.tail = '';
       s.last = now;
-      this.set(id, value.includes('\r') ? 'working' : 'idle');
+      const submitted = value.includes('\r') || (s.state === 'waiting' && /^y$/i.test(value));
+      this.set(id, submitted ? (s.key && !s.complete ? 'reviewing' : 'working') : 'idle');
     }
     if (kind === 'output') {
       const reviewing = s.key && s.state !== 'reviewed';
@@ -176,9 +178,11 @@ export class Activity {
         } catch { /* repo temporarily unavailable */ }
       }
       if (s.state === 'waiting') continue;
-      if (review && s.state !== 'reviewed') this.set(id, 'reviewing');
-      if (!review && (['reviewing', 'reviewed'].includes(s.state) ||
-        (s.state === 'working' && now - s.last >= 5000))) this.set(id, 'ready');
+      // An idle, interrupted or reopened pane isn't busy just because the
+      // thread is still in the review phase.
+      if (review && s.state === 'working' && !currentReview(t)?.terminalOnly) this.set(id, 'reviewing');
+      if ((!review && ['reviewing', 'reviewed'].includes(s.state)) ||
+        (s.state === 'working' && now - s.last >= 5000)) this.set(id, 'ready');
     }
   }
 }

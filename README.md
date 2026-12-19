@@ -28,6 +28,8 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   Desktop notifications are optional in Settings and require an open browser window.
 - **Pictures and files.** Use the paperclip, paste a screenshot or drop files anywhere on a pane.
   Crossreview saves them under `~/.crossreview/attachments/` and inserts their paths into that pane’s draft.
+- **Thread activity.** A ring spins around the developer's dot while any agent is working or reviewing.
+  Hover over a tab to see which agents are active.
 - **Threads name themselves.** The first agent you message becomes the developer. For Antigravity, Crossreview makes
   a short title locally from the first line so naming never starts a second conversation. Other supported agents
   generate a title in a separate run. A name you typed yourself is never replaced. Right-click a thread tab, or use the trash icon in the
