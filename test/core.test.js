@@ -140,7 +140,7 @@ test('Antigravity runs a single isolated usage command across concurrent panes a
   const program = path.join(dir, win ? 'agy.cmd' : 'agy');
   const calls = path.join(dir, 'calls');
   fs.writeFileSync(program, win
-    ? '@echo off\r\n>>"%~dp0calls" echo %*\r\ntype "%~dp0usage.json"\r\n'
+    ? '@echo off\r\n>>"%~dp0calls" echo %* %AGY_CLI_DISABLE_AUTO_UPDATE%\r\ntype "%~dp0usage.json"\r\n'
     : '#!/bin/sh\ncd "$(dirname "$0")"\necho "$@" >> calls\ncat usage.json\n', { mode: 0o755 });
   const reset = Date.now() + 3600000;
   const groups = [{ name: 'Gemini Models', buckets: [
@@ -155,7 +155,7 @@ test('Antigravity runs a single isolated usage command across concurrent panes a
   assert.deepEqual(first.a.windows.map(w => [w.label, w.leftPct, w.resetsAt]), [['5h', 25, reset], ['week', 72, null]]);
   assert.deepEqual(first.a, second.b);
   assert.deepEqual((await usageFor(agents)).b, first.a);
-  assert.equal(fs.readFileSync(calls, 'utf8').trim(), 'usage --json');
+  assert.equal(fs.readFileSync(calls, 'utf8').trim(), win ? 'usage --json true' : 'usage --json');
 });
 
 test('resume commands per agent', async () => {

@@ -51,7 +51,9 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
   const mock = path.join(tmp, IS_WIN ? 'claude.cmd' : 'claude');
   fs.copyFileSync(path.join(bin, IS_WIN ? 'fakeagent.cmd' : 'fakeagent'), mock);
   const gravity = path.join(bin, IS_WIN ? 'agy.cmd' : 'agy');
-  fs.copyFileSync(mock, gravity);
+  if (IS_WIN) {
+    fs.writeFileSync(gravity, '@echo updater-disabled=%AGY_CLI_DISABLE_AUTO_UPDATE%\r\n' + fs.readFileSync(mock, 'utf8'));
+  } else fs.copyFileSync(mock, gravity);
   fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
     workspaceRoot: ws, trackUsage: false, prompts: { review: 'Review this branch.', feedback: 'Please address the findings.' },
     agents: [{ id: 'fake', name: 'Fake', command, nameCommand: `${command} -p {prompt}`, enabled: true },
@@ -349,6 +351,7 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     send('attach', { start: true, cols: 120, rows: 30 });
     const output = () => messages.map(m => m.data).join('');
     await until(() => output().includes('FAKE READY'), 20000, 'Antigravity started');
+    if (IS_WIN) assert.match(output(), /updater-disabled=true/);
     send('input', { data: 'first task\r' });
     await until(() => output().includes('you said: first task'), 10000, 'Antigravity reply');
     const original = await current();

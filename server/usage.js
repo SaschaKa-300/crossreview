@@ -1,5 +1,5 @@
 import { programName, splitCommand } from './command.js';
-import { cleanEnv, defaultShell, IS_WIN, jobArgs, psQuote, resolveCommand, shQuote } from './env.js';
+import { AGY_ENV, cleanEnv, defaultShell, IS_WIN, jobArgs, psQuote, resolveCommand, shQuote } from './env.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -162,7 +162,7 @@ async function queryAgy(token) {
   // Only the dedicated subcommand, never a prompt, resume flag or interactive pane.
   const shim = IS_WIN && /\.(cmd|bat)$/i.test(program);
   const args = shim ? jobArgs(`& ${psQuote(program)} usage --json`) : ['usage', '--json'];
-  const options = { cwd: os.homedir(), env: cleanEnv(), windowsHide: true, timeout: 10000, maxBuffer: 256 * 1024 };
+  const options = { cwd: os.homedir(), env: cleanEnv(AGY_ENV), windowsHide: true, timeout: 10000, maxBuffer: 256 * 1024 };
   const stdout = await new Promise((resolve, reject) => {
     const child = execFile(shim ? defaultShell() : program, args, options,
       (error, output) => error ? reject(error) : resolve(output));

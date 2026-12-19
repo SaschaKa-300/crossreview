@@ -71,6 +71,9 @@ even when the execution policy blocks scripts, as it does by default on many wor
 
 Git must be on your PATH for the Changes list, diffs and commits.
 
+To prevent brief console popups, Crossreview disables [Antigravity's background updater](https://antigravity.google/docs/cli/troubleshooting/#resolve-self-updater-locks-and-failures)
+in Windows agent panes and Gemini quota checks. Run `agy update` in a separate PowerShell window to update the CLI.
+
 ## Work computer notes
 
 - **Proxy.** The agents get your normal environment, including `HTTPS_PROXY` and `NO_PROXY` if your company sets

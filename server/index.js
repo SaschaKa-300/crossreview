@@ -19,7 +19,7 @@ import { repoStatus, fileDiff, isInside } from './git.js';
 import { describe, expression } from './schedule-text.js';
 import { Scheduler, previewCron } from './scheduler.js';
 import { JobRunner } from './jobs.js';
-import { defaultShell, COMMIT_COMMAND, resolveCommand, clearResolveCache, candidatesFor, inheritedAgentVars, summarizeVars, loginWhich } from './env.js';
+import { AGY_ENV, defaultShell, COMMIT_COMMAND, resolveCommand, clearResolveCache, candidatesFor, inheritedAgentVars, summarizeVars, loginWhich } from './env.js';
 import { usageFor, kindOf, claudeLaunchExtras } from './usage.js';
 import { reveal, revealTarget } from './reveal.js';
 import { pickFolders } from './picker.js';
@@ -101,6 +101,8 @@ function launchSpec(agent, ws, shellOnly = false, expected) {
   if (shellOnly || !agent) return spec;
   // Pick up the conversation this pane had before (after a restart or reopening a closed thread).
   spec.originalCommand = agent.command;
+  const kind = kindOf(agent.command);
+  if (kind === 'agy') Object.assign(spec.env, AGY_ENV);
   spec.flags = roleFlags(agent, !ws.thread.dev || agent.id === ws.thread.dev ? 'dev' : 'review');
   if (expected && cfg.resumeSessions === false) throw new Error('Session resume is disabled.');
   if (cfg.resumeSessions !== false) Object.assign(spec, resumeCommand(agent, tid, {
@@ -108,12 +110,12 @@ function launchSpec(agent, ws, shellOnly = false, expected) {
   }));
   // Keep the interactive Codex UI in normal scrollback. Leave custom
   // subcommands and wrappers alone.
-  if (kindOf(agent.command) === 'codex' && !splitCommand(agent.command).rest.trim()) {
+  if (kind === 'codex' && !splitCommand(agent.command).rest.trim()) {
     if (cfg.codexInline !== false) spec.command += ' --no-alt-screen';
     if (!spec.resumed && agent.approveForMe === true) spec.command += ' --approve-for-me';
   }
   spec.command += spec.flags;
-  if (kindOf(agent.command) === 'claude') {
+  if (kind === 'claude') {
     spec.env.AW_PANE_SESSION_FILE = paneSessionFile(tid);
     if (cfg.trackUsage !== false) {
       const x = claudeLaunchExtras();

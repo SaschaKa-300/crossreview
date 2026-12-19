@@ -13,6 +13,9 @@ import { execFile } from 'node:child_process';
 const KEEP = /^(HOME|USER|LOGNAME|SHELL|TMPDIR|LANG|LC_\w+|SSH_AUTH_SOCK|__CF_USER_TEXT_ENCODING|DISPLAY|XDG_\w+|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS)$/;
 
 export const IS_WIN = process.platform === 'win32';
+// agy's updater can open its own console on Windows, even for a hidden
+// usage check. Opt out only in Antigravity children launched by Crossreview.
+export const AGY_ENV = IS_WIN ? { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' } : {};
 const AGENT_VARS = /^(CLAUDECODE|CLAUDE_CODE_|CLAUDE_AGENT_|CLAUDE_CONFIG_DIR$|CODEX_THREAD|CODEX_SANDBOX|ANTHROPIC_BASE_URL$|VSCODE_|TERM_PROGRAM)/;
 
 export function cleanEnv(extra = {}) {
