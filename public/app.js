@@ -367,7 +367,6 @@ function buildPanes() {
       reflowCursorLine: true,
       ...(S.windowsBuild ? { windowsPty: { backend: 'conpty', buildNumber: S.windowsBuild } } : {}),
       allowProposedApi: true,
-      macOptionIsMeta: true,
       theme: {
         background: '#0c0e12', foreground: '#d7dce3', cursor: agent.color, selectionBackground: '#394d65',
         black: '#15191f', red: '#ff817d', green: '#69dba6', yellow: '#ebc16b', blue: '#80adff',

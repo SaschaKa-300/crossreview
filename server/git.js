@@ -171,5 +171,5 @@ export async function fullDiff(cwd, status) {
 
 export function isInside(root, p) {
   const rel = path.relative(root, p);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
 }

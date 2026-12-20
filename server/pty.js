@@ -11,6 +11,21 @@ import { cleanEnv, defaultShell, agentLaunchScript, terminalArgs } from './env.j
 const validGrid = (cols, rows) => Number.isInteger(cols) && Number.isInteger(rows) &&
   cols >= 2 && rows >= 1 && cols <= 1000 && rows <= 500;
 
+// Navigation, mode changes and an empty Backspace aren't text. They don't
+// prove an existing draft was erased either. Keep that guard until a submit
+// or explicit line clear, even if the user moved the cursor or pressed Esc.
+const controlKeys = /^(?:[\x00-\x1f\x7f]+|\x1b(?:\[[0-?]*[ -/]*[@-~]|O.|.))$/;
+
+// Shells can switch paste mode around each prompt. A mode sequence can
+// span two PTY writes, or set several DEC modes at once.
+export function trackShellPaste(term, chunk) {
+  const data = (term.modePrefix || '') + chunk;
+  for (const [, modes, op] of data.matchAll(/\x1b(?:\[\?([\d;]+)([hl])|c)/g)) {
+    if (!modes || modes.split(';').includes('2004')) term.bracketedPaste = op === 'h';
+  }
+  term.modePrefix = data.slice(-80).match(/\x1b(?:\[(?:\?[\d;]*)?)?$/)?.[0] || '';
+}
+
 // Measure progress in JS string offsets, just like replay. A suspended
 // browser must not build up minutes of unparsed redraws or stall other
 // viewers. All frames after its last ack request go into replay instead.
@@ -120,6 +135,7 @@ export class TerminalManager {
   }
 
   start(id, { command, kind, cwd, cols = 100, rows = 30, name, transcript, env: extraEnv = {}, originalCommand, flags, resumed, snapshot }) {
+    if (!validGrid(cols, rows)) throw new Error('Invalid terminal size');
     this.kill(id);
     let previous = '', sizes = [], boundary = '';
     if (transcript) {
@@ -154,6 +170,7 @@ export class TerminalManager {
     recordSize(term);
     proc.onData((data) => {
       if (this.terms.get(id) !== term) return;
+      if (!command) trackShellPaste(term, data);
       // Initial ConPTY cursor queries alone don't mean the CLI is ready.
       if (!term.hasOutput && (data.includes('\x1b[?2004h') || stripVTControlCharacters(data).trim())) term.hasOutput = true;
       this.signal(id, 'output', data);
@@ -252,7 +269,7 @@ export class TerminalManager {
     }
   }
 
-  write(id, data, binary = false) {
+  write(id, data, binary = false, waiting = false) {
     const t = this.terms.get(id);
     if (t && !t.exited) {
       if (binary) {
@@ -264,8 +281,13 @@ export class TerminalManager {
       // Terminal replies, focus reports and mouse scrolling aren't drafts.
       if (!/^(?:\x1b\[(?:[IO]|[?>]?[\d;]*(?:[Rc]|\$y)|0n|[468];\d+;\d+t|<\d+;\d+;\d+[Mm])|\x1b\](?:10|11|12);rgb:[\da-f/]+(?:\x07|\x1b\\))+$/i.test(data)) {
         t.edit = (t.edit || 0) + 1;
-        t.lastInput = Date.now();
-        t.draft = !/[\r\x03\x15]$/.test(data);
+        if (/[\r\x03\x15]$/.test(data) && data !== '\x1b\r') {
+          t.draft = false;
+          t.lastInput = Date.now();
+        } else if (!controlKeys.test(data)) {
+          if (!(waiting && /^[yn]$/i.test(data))) t.draft = true;
+          t.lastInput = Date.now();
+        }
         if (t.command) this.signal(id, 'input', data);
       }
       t.proc.write(data);
@@ -277,13 +299,17 @@ export class TerminalManager {
     const t = this.terms.get(id);
     if (!t || t.exited) return false;
     const clean = text.replace(/\r\n/g, '\n').replace(/\x1b\[20[01]~/g, '');
+    // Keep multiline agent prompts intact even when ConPTY elides mode
+    // changes. Never inject raw line breaks or control keys into a shell.
+    const plain = t.command === '' && !t.bracketedPaste;
+    if (plain && /[\x00-\x1f\x7f]/.test(clean)) throw new Error('This shell accepts one line of plain text at a time.');
     this.drain(t);
     const edit = t.edit = (t.edit || 0) + 1;
     t.mark = t.total;
     t.lastInput = Date.now();
     t.draft = true;
     broadcast(t, { type: 'mark', id });
-    const paste = `\x1b[200~${clean}\x1b[201~`;
+    const paste = plain ? clean : `\x1b[200~${clean}\x1b[201~`;
     t.proc.write(paste);
     if (submit) {
       // TUIs need a moment to absorb a large paste before Enter is treated as "send".

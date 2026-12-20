@@ -178,29 +178,41 @@ function rolloutFolder(file, stat) {
   return folder;
 }
 
+function* recentRollouts(waiting, now) {
+  const root = path.join(process.env.CODEX_HOME || path.join(home, '.codex'), 'sessions');
+  const day = new Date(now);
+  day.setHours(0, 0, 0, 0);
+  // A rollout can predate the first scan by a few seconds across midnight.
+  const days = waiting.some(p => p.source.startedAt - 2000 < day.getTime()) ? 2 : 1;
+  for (let i = 0; i < days; i++, day.setDate(day.getDate() - 1)) {
+    const dir = path.join(root, String(day.getFullYear()), String(day.getMonth() + 1).padStart(2, '0'), String(day.getDate()).padStart(2, '0'));
+    let names;
+    try { names = fs.readdirSync(dir); } catch { continue; }
+    for (const name of names) {
+      const id = name.match(ROLLOUT_ID)?.[1];
+      if (id) yield { id, file: path.join(dir, name) };
+    }
+  }
+}
+
 /** Fallback without lsof. Only pair a new rollout if the match is unique in both directions. */
-export function matchByCwd(panes) {
+export function matchByCwd(panes, now = Date.now()) {
   const claimed = new Set();
   const waiting = [];
   for (const pane of panes) {
     const saved = readPaneSession(pane.termId);
-    if (saved?.codex && codexRolloutExists(saved.codexFile)) claimed.add(saved.codex);
-    else if (!pane.found) waiting.push({ ...pane, folder: folderKey(pane.cwd), matches: [] });
+    if (saved?.codex && codexRolloutExists(saved.codexFile)) {
+      claimed.add(saved.codex);
+      pane.found = true;
+    } else if (!pane.found) waiting.push({ source: pane, folder: folderKey(pane.cwd), matches: [] });
   }
   if (!waiting.length) return;
-  const root = path.join(process.env.CODEX_HOME || path.join(home, '.codex'), 'sessions');
-  const d = new Date();
-  const dayDir = path.join(root, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
-  let files;
-  try { files = fs.readdirSync(dayDir); } catch { return; }
-  for (const name of files) {
-    const id = name.match(ROLLOUT_ID)?.[1];
-    if (!id || claimed.has(id)) continue;
-    const file = path.join(dayDir, name);
+  for (const { id, file } of recentRollouts(waiting, now)) {
+    if (claimed.has(id)) continue;
     try {
       const stat = fs.statSync(file);
       const created = stat.birthtimeMs || stat.ctimeMs;
-      const candidates = waiting.filter((p) => created >= p.startedAt - 2000);
+      const candidates = waiting.filter((p) => created >= p.source.startedAt - 2000);
       if (!candidates.length) continue;
       const folder = rolloutFolder(file, stat);
       const matches = candidates.filter((p) => folder && folder === p.folder);
@@ -208,18 +220,22 @@ export function matchByCwd(panes) {
     } catch { /* The CLI may still be writing metadata. Retry on the next scan. */ }
   }
   for (const pane of waiting) {
-    if (pane.matches.length === 1 && pane.matches[0]) writePaneSession(pane.termId, pane.matches[0]);
+    if (pane.matches.length !== 1 || !pane.matches[0]) continue;
+    writePaneSession(pane.source.termId, pane.matches[0]);
+    pane.source.found = true;
   }
 }
 
 /** panes: [{ termId, pid, cwd, startedAt }]. Records the codex session id of each codex pane. */
-export async function scanCodexSessions(panes) {
+export async function scanCodexSessions(panes, current = () => true) {
   if (!panes.length) return;
   if (process.platform === 'win32') return matchByCwd(panes);
   const tree = await descendants(panes.map((p) => p.pid));
   const pids = [...tree.keys()];
   if (!pids.length) return;
   const out = await run('lsof', ['-w', '-Fn', '-p', pids.join(',')]);
+  // Never publish stale IDs if the pane restarted during ps/lsof.
+  if (!current()) return;
   let pid = 0;
   for (const line of out.split('\n')) {
     if (line.startsWith('p')) pid = Number(line.slice(1));

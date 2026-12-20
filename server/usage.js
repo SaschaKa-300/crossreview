@@ -76,46 +76,48 @@ function claudeUsage() {
   }
 }
 
-function newestCodexRollouts(limit = 5) {
+async function newestCodexRollouts(limit = 5) {
   const root = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions');
   const out = [];
-  const walk = (dir, depth) => {
+  const walk = async (dir, depth) => {
     let ents;
-    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    try { ents = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
     // Folders are YYYY/MM/DD, so walking newest-first by name finds recent files fast.
     ents.sort((a, b) => b.name.localeCompare(a.name));
     for (const e of ents) {
       if (out.length >= limit * 4) return;
       const p = path.join(dir, e.name);
-      if (e.isDirectory() && depth < 3) walk(p, depth + 1);
+      if (e.isDirectory() && depth < 3) await walk(p, depth + 1);
       else if (e.isFile() && e.name.startsWith('rollout-') && e.name.endsWith('.jsonl')) out.push(p);
     }
   };
-  walk(root, 0);
-  return out
-    .map((p) => { try { return { p, m: fs.statSync(p).mtimeMs }; } catch { return null; } })
+  await walk(root, 0);
+  const files = await Promise.all(out.map(async p => {
+    try { return { p, m: (await fs.promises.stat(p)).mtimeMs }; } catch { return null; }
+  }));
+  return files
     .filter(Boolean)
     .sort((a, b) => b.m - a.m)
     .slice(0, limit);
 }
 
-function tail(file, bytes = 512 * 1024) {
-  const fd = fs.openSync(file, 'r');
+async function tail(file, bytes = 512 * 1024) {
+  const fd = await fs.promises.open(file, 'r');
   try {
-    const size = fs.fstatSync(fd).size;
+    const size = (await fd.stat()).size;
     const len = Math.min(size, bytes);
     const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, size - len);
-    return buf.toString('utf8');
+    const { bytesRead } = await fd.read(buf, 0, len, size - len);
+    return buf.toString('utf8', 0, bytesRead);
   } finally {
-    fs.closeSync(fd);
+    await fd.close();
   }
 }
 
-function codexUsage() {
-  for (const { p, m } of newestCodexRollouts()) {
+async function codexUsage() {
+  for (const { p, m } of await newestCodexRollouts()) {
     let lines;
-    try { lines = tail(p).split('\n'); } catch { continue; }
+    try { lines = (await tail(p)).split('\n'); } catch { continue; }
     for (let i = lines.length - 1; i >= 0; i--) {
       if (!lines[i].includes('rate_limits')) continue;
       let ev;
@@ -193,10 +195,11 @@ function agyUsage(command) {
 
 export async function usageFor(agents, trackUsage = true) {
   const out = {};
+  let codex;
   await Promise.all(agents.map(async (a) => {
     const kind = kindOf(a.command);
     if (kind === 'claude') out[a.id] = claudeUsage();
-    else if (kind === 'codex') out[a.id] = codexUsage();
+    else if (kind === 'codex') out[a.id] = await (codex ??= codexUsage());
     else if (kind === 'agy') out[a.id] = trackUsage ? await agyUsage(a.command) : { available: false, reason: 'Usage tracking is off.' };
     else out[a.id] = { available: false, reason: `${a.name} doesn't expose its plan limits locally.` };
   }));

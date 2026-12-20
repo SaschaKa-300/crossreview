@@ -110,8 +110,20 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
       if (x.type === 'output' || x.data) out += x.data || '';
     });
     await new Promise((res, rej) => { sock.on('open', res); sock.on('error', rej); });
+    for (const bad of [null, { type: 'review-ready', id: 1 }, { type: 'attach', id: {} }]) {
+      sock.send(JSON.stringify(bad));
+    }
     sock.send(JSON.stringify({ type: 'attach', id, cols: 100, rows: 30 }));
     await until(() => out.includes('FAKE READY'), 30000, `agent start (output: ${JSON.stringify(out.slice(-800))})`);
+
+    // A client sending an invalid frame must not take down the live PTY.
+    const broken = new WebSocket(base.replace('http:', 'ws:') + '/ws', { origin: base });
+    await new Promise((resolve, reject) => {
+      broken.on('open', () => broken.send('invalid frame', { mask: false }));
+      broken.on('error', reject);
+      broken.on('close', resolve);
+    });
+    sock.send(JSON.stringify({ type: 'input', id, data: '\x1b' }));
 
     // The composer follows the same developer selection and title path as
     // direct typing. It must not merge a message into an unfinished prompt.
@@ -438,6 +450,16 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     cfg.resumeSessions = false;
     agent.command += ' --sandbox read-only';
     assert.equal(await restartCodex(), agent.command);
+
+    if (!IS_WIN) {
+      send('input', { data: 'before hangup\r' });
+      await until(() => output().includes('you said: before hangup'), 10000, 'last reply');
+      const exited = new Promise(resolve => server.once('exit', resolve));
+      server.kill('SIGHUP');
+      assert.equal(await exited, 0);
+      const saved = fs.readFileSync(path.join(home, 'transcripts', old.id + '--gravity.log'), 'utf8');
+      assert.ok(saved.includes('you said: before hangup'));
+    }
   } finally {
     sock?.close();
     server.kill();

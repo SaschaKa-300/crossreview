@@ -186,8 +186,8 @@ inside its pane with full repaints. Set `"claudeFullscreen": false` to let Claud
 
 New threads start one agent by default. You can start any other agent and send it the first task. Change this in **Settings**. Crossreview keeps up to two eligible
 idle background agents ready for quick switching, for up to five minutes. Adjust **Idle background agents**
-and **Sleep after** in Settings. Set the limit to zero for the lowest idle memory use. Low free memory and
-**Mark complete** release eligible processes sooner.
+and **Sleep after** in Settings. Set the limit to zero for the lowest idle memory use. **Mark complete**
+releases eligible processes sooner. On Windows and Linux, low free memory can also trigger early sleep.
 
 Crossreview can release untouched interactive Claude Code, Codex and Antigravity panes after a short grace period.
 For conversations in use, it checks the saved Claude Code or Codex session for a completed turn after the last input.

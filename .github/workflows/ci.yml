@@ -23,7 +23,7 @@ jobs:
       - run: npm ci
       - run: npm test
       - name: Check terminal rendering in Chrome
-        if: matrix.os == 'windows-latest' && matrix.node == 24
+        if: matrix.node == 24
         run: npm run test:terminal
       - name: Check interactive HTML in Chrome
         if: matrix.os == 'windows-latest' && matrix.node == 24

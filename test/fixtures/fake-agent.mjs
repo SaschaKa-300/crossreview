@@ -31,7 +31,8 @@ process.stdin.on('data', (d) => {
         process.stdout.write(`\r\nReview ${review[1]}\r\nFirst finding.\r\n\r\nSecond finding.\r\n\r\nLast paragraph.\r\nEnd review ${review[1]}\r\n> `);
       } else if (line) process.stdout.write(`\r\nyou said: ${line}\r\n> `);
       line = '';
-    } else if (ch === '\x03') process.exit(0);
+    } else if (ch === '\x1b') line = '';
+    else if (ch === '\x03') process.exit(0);
     else { line += ch; process.stdout.write(ch); }
   }
 });

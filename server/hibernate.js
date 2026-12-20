@@ -57,8 +57,10 @@ export async function sleepKey(t, cfg) {
   } finally { await handle.close(); }
 }
 
-export function lowMemory(free = os.freemem(), total = os.totalmem()) {
-  return free < Math.min(2 * 1024 ** 3, total * 0.1);
+export function lowMemory(free = os.freemem(), total = os.totalmem(), platform = process.platform) {
+  // macOS keeps very few pages completely free even at normal pressure.
+  // Honor the configured idle count and timeout there.
+  return platform !== 'darwin' && free < Math.min(2 * 1024 ** 3, total * 0.1);
 }
 
 function candidate(t, thread, state, now) {

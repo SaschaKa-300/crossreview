@@ -36,6 +36,15 @@ test('displayPath is relative inside the agent cwd, absolute outside', () => {
   assert.equal(displayPath(path.resolve('/other/x.js'), path.resolve('/w')), path.resolve('/other/x.js'));
 });
 
+test('workspace paths distinguish parent traversal from names beginning with two dots', async () => {
+  const { isInside } = await import('../server/git.js');
+  const root = path.join(home, 'project');
+  assert.ok(isInside(root, root));
+  assert.ok(isInside(root, path.join(root, '..notes', 'todo.md')));
+  assert.ok(!isInside(root, home));
+  assert.ok(!isInside(root, path.join(home, 'project-other')));
+});
+
 test('repoStatus reports modified, renamed (with spaces) and untracked files', async () => {
   const { repo } = makeRepo();
   const st = await repoStatus(repo);
@@ -260,6 +269,33 @@ test('Windows session matching handles large metadata, path variants and competi
     matchByCwd([pane, second]);
     assert.equal(readPaneSession(pane.termId).codex, one);
     assert.equal(readPaneSession(second.termId).codex, two);
+  } finally {
+    if (old === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = old;
+  }
+});
+
+test('Codex scans across midnight without guessing between two matching days', async () => {
+  const { matchByCwd, readPaneSession } = await import('../server/sessions.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-midnight-'));
+  const old = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = root;
+  try {
+    const now = new Date(2025, 0, 1, 0, 0, 5);
+    const pane = { termId: 'midnight|codex', cwd: root, startedAt: now.getTime() - 15000 };
+    const add = (day, id) => {
+      const dir = path.join(root, 'sessions', day);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'rollout-2024-12-31T23-59-58-' + id + '.jsonl'), JSON.stringify({ payload: { cwd: root } }));
+    };
+    const id = '02000000-0000-0000-0000-000000000001';
+    add('2024/12/31', id);
+    matchByCwd([pane], now);
+    assert.equal(readPaneSession(pane.termId).codex, id);
+    add('2025/01/01', '02000000-0000-0000-0000-000000000002');
+    const other = { termId: 'ambiguous|codex', cwd: root, startedAt: pane.startedAt };
+    matchByCwd([other], now);
+    assert.equal(readPaneSession(other.termId), null);
   } finally {
     if (old === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = old;
@@ -541,8 +577,9 @@ test('hibernation protects active clients, pending approvals, drafts, busy and a
     },
     sleep: (t) => { slept.push(t.id); terms.terms.delete(t.id); },
   });
-  assert.equal(lowMemory(100, 10000), true);
-  assert.equal(lowMemory(2000, 10000), false);
+  assert.equal(lowMemory(100, 10000, 'darwin'), false);
+  assert.equal(lowMemory(100, 10000, 'win32'), true);
+  assert.equal(lowMemory(2000, 10000, 'linux'), false);
   await run(30000, false);
   assert.deepEqual(slept, ['older|dev', 'done|dev']);
   await run(31000, true);
@@ -586,6 +623,46 @@ test('hibernation requires a known CLI and a terminal event newer than the promp
   assert.equal(await sleepKey(t, cfg), 'unused');
   writePaneSession(t.id, { used: true });
   assert.equal(await sleepKey(t, cfg), undefined);
+});
+
+test('navigation and mode keys cannot create a draft or discard existing text', async () => {
+  const { TerminalManager } = await import('../server/pty.js');
+  const terms = new TerminalManager();
+  clearInterval(terms.flusher);
+  const pane = { command: 'claude', proc: { write() {} } };
+  terms.terms.set('tab', pane);
+  const keys = ['\x1b', '\x1b[Z', '\x1b[A', '\x1bOD', '\x1b[1;5C', '\x7f', '\b', '\t'];
+  for (const key of keys) {
+    terms.write('tab', key);
+    assert.ok(!pane.draft);
+  }
+  assert.ok(!pane.lastInput);
+  terms.write('tab', 'y', false, true);
+  assert.ok(!pane.draft);
+  for (const text of ['hello', 'y', '字', '\x1b[200~first\rsecond\x1b[201~']) {
+    terms.write('tab', text);
+    for (const key of keys) {
+      terms.write('tab', key);
+      assert.equal(pane.draft, true);
+    }
+    terms.write('tab', '\x15');
+    assert.equal(pane.draft, false);
+  }
+});
+
+test('plain shell commands only get paste markers when the shell requests them', async () => {
+  const { TerminalManager, trackShellPaste } = await import('../server/pty.js');
+  const terms = new TerminalManager(), writes = [];
+  clearInterval(terms.flusher);
+  const t = { command: '', clients: new Set(), proc: { write: data => writes.push(data) } };
+  terms.terms.set('shell', t);
+  terms.paste('shell', 'dir');
+  assert.throws(() => terms.paste('shell', 'first\nsecond'), /one line/);
+  for (const ch of '\x1b[?25;2004h') trackShellPaste(t, ch);
+  terms.paste('shell', 'first\nsecond');
+  trackShellPaste(t, '\x1b[?2004l\x1b[?25h');
+  terms.paste('shell', 'ls');
+  assert.deepEqual(writes, ['dir', '\x1b[200~first\nsecond\x1b[201~', 'ls']);
 });
 
 test('message submissions preserve multiline text and cancel delayed Enter on edit or restart', async () => {

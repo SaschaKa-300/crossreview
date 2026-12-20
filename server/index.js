@@ -138,12 +138,22 @@ function launchSpec(agent, ws, shellOnly = false, expected) {
 let scanningSessions = false;
 // Codex doesn't tell us its session id, so look at which session file each codex pane has open.
 setInterval(() => {
-  const panes = terms.status()
-    .filter((t) => !t.exited && t.command && kindOf(t.command) === 'codex')
-    .map((t) => ({ termId: t.id, pid: t.pid, cwd: t.cwd, startedAt: t.startedAt }));
-  if (scanningSessions || !panes.length || cfg.resumeSessions === false) return;
+  if (scanningSessions || cfg.resumeSessions === false) return;
+  const live = [...terms.terms.values()].filter(t => !t.exited && t.kind === 'codex');
+  // Keep the entire batch for unambiguous Windows matching. Back off only
+  // when every pane is matched and none has received input since the scan.
+  const now = Date.now();
+  if (live.every(t => t.nextScan > now && t.scanEdit === t.edit)) return;
+  const panes = live.map(t => ({ termId: t.id, pid: t.proc.pid, cwd: t.cwd, startedAt: t.startedAt, edit: t.edit }));
+  const current = () => live.every(t => terms.terms.get(t.id) === t && !t.exited);
   scanningSessions = true;
-  scanCodexSessions(panes).catch(() => {}).finally(() => { scanningSessions = false; });
+  scanCodexSessions(panes, current).then(() => {
+    panes.forEach((pane, i) => {
+      if (!pane.found) return;
+      live[i].nextScan = now + 60000;
+      live[i].scanEdit = pane.edit;
+    });
+  }).catch(() => {}).finally(() => { scanningSessions = false; });
 }, 10000).unref();
 
 function noteInput(id) {
@@ -1011,9 +1021,18 @@ async function trimAgents() {
 
 wss.on('connection', (ws) => {
   clients.add(ws);
+  // A malformed frame should close only this connection.
+  ws.on('error', () => ws.terminate());
   ws.on('message', (raw) => {
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
+    if (typeof msg?.type !== 'string') return;
+    if (!['detach', 'watch-changes', 'visible-panes'].includes(msg.type) &&
+        (typeof msg.id !== 'string' || !msg.id.includes('|'))) return;
+    try { handleMessage(msg); }
+    catch (e) { console.error('Terminal message:', e.message); }
+  });
+  function handleMessage(msg) {
     switch (msg.type) {
       case 'review-ready': {
         const { key, agentId } = parseTermId(msg.id);
@@ -1062,7 +1081,7 @@ wss.on('connection', (ws) => {
         if (msg.instance && msg.instance !== term.instance) break;
         if (msg.binary) { terms.write(msg.id, msg.data, true); break; }
         const waiting = activity.live.get(msg.id)?.state === 'waiting';
-        terms.write(msg.id, msg.data);
+        terms.write(msg.id, msg.data, false, waiting);
         if (msg.data.includes('\r')) noteInput(msg.id);
         noteTyping(term, msg.data, waiting);
         break;
@@ -1076,7 +1095,7 @@ wss.on('connection', (ws) => {
         break;
       }
     }
-  });
+  }
   ws.on('close', () => { clients.delete(ws); terms.detach(ws); changes.subscribe(ws, []); });
 });
 
@@ -1134,6 +1153,7 @@ server.listen(PORT, HOST, () => {
   if (process.argv.includes('--open')) openBrowser(`http://127.0.0.1:${PORT}`);
 });
 
-const shutdown = () => { terms.killAll(); threads.close(); process.exit(0); };
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+// Synchronous final checkpoint on console close and normal Node exits,
+// including uncaught errors. Leave Node's fatal error handling intact.
+process.once('exit', () => { terms.killAll(); threads.close(); });
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => process.exit(0));
