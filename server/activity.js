@@ -6,8 +6,23 @@ import { stripVTControlCharacters } from 'node:util';
 
 // PTYs have no portable busy flag. Only consider fresh output, never replayed scrollback.
 // A reply quoting a prompt in prose or inline code isn't itself a request.
-const prompt = /(?<!["'‘“`])(?:do you want to (?:allow|proceed|run|make|trust|continue)|would you like to (?:run|allow|proceed)|allow (?:this|once)|requires? (?:your )?(?:permission|approval)|waiting for (?:your )?(?:input|approval)|press enter to (?:confirm|continue)|\[y\/n\]|\(y\/n\))/i;
+const prompt = /(?:do you want to (?:allow|proceed|run|make|trust|continue)|would you like to (?:run|allow|proceed)|allow (?:this|once)|requires? (?:your )?(?:permission|approval)|waiting for (?:your )?(?:input|approval)|press enter to (?:confirm|continue)|\[y\/n\]|\(y\/n\))/gi;
 const answerLimit = 100000;
+
+function newPrompt(s, text) {
+  // Retain enough overlap for the longest phrase plus its opening quote.
+  // Never reinterpret an old match after its quote scrolls out of the tail.
+  const before = text.length > 600 ? 0 : s.tail.length;
+  const window = before ? s.tail + text : text.slice(-600);
+  s.tail = window.slice(-40);
+  prompt.lastIndex = 0;
+  let match;
+  while ((match = prompt.exec(window))) {
+    if (prompt.lastIndex <= before) continue;
+    if (!match.index || !/["'‘“`]/.test(window[match.index - 1])) return true;
+  }
+  return false;
+}
 
 // Keep small PTY writes cheap. A quoted prompt or a partial marker should
 // never cause a full transcript scan on each subsequent spinner frame.
@@ -155,11 +170,13 @@ export class Activity {
           return;
         }
       }
-      if (!text.trim()) return;
+      if (!text) return;
+      const waiting = s.state !== 'reviewed' && s.state !== 'waiting' && newPrompt(s, text);
+      const length = text.trim().length;
+      if (!length) return;
       s.last = now;
-      s.tail = (s.tail + text).slice(-600);
-      if (s.state !== 'reviewed' && prompt.test(s.tail)) this.set(id, 'waiting');
-      else if (s.state === 'ready' && text.trim().length > 20) this.set(id, 'working');
+      if (waiting) this.set(id, 'waiting');
+      else if (s.state === 'ready' && length > 20) this.set(id, 'working');
     }
   }
 

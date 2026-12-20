@@ -316,8 +316,14 @@ test('inbox survives reload, recognizes split prompts and deduplicates reviews',
   assert.equal(a.snapshot().states[id], 'ready');
   a.signal(id, 'output', 'The CLI printed “Do you want to proceed?” and `(y/n)`.\n');
   assert.equal(a.events.length, 0);
-  a.signal(id, 'output', '\x1b[34mDo you want to ');
+  // The opening quote drops out of the 40-character overlap first.
+  a.signal(id, 'output', 'x'.repeat(32));
+  a.signal(id, 'output', '.');
+  assert.equal(a.events.length, 0);
+  a.signal(id, 'output', '\x1b[34mDo you want to');
+  a.signal(id, 'output', ' ');
   a.signal(id, 'output', 'proceed?\x1b[0m');
+  assert.equal(a.events.length, 1);
   a.signal(id, 'output', ' [y/n]');
   assert.equal(a.events.length, 1);
   assert.equal(a.events[0].kind, 'waiting');
