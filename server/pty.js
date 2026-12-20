@@ -11,6 +11,26 @@ import { cleanEnv, defaultShell, agentLaunchScript, terminalArgs } from './env.j
 const validGrid = (cols, rows) => Number.isInteger(cols) && Number.isInteger(rows) &&
   cols >= 2 && rows >= 1 && cols <= 1000 && rows <= 500;
 
+// Measure progress in JS string offsets, just like replay. A suspended
+// browser must not build up minutes of unparsed redraws or stall other
+// viewers. All frames after its last ack request go into replay instead.
+const ackInterval = 128 * 1024;
+function broadcast(t, message) {
+  let frame;
+  for (const ws of t.clients) {
+    const flow = ws.delivery?.get(t.id);
+    if (ws.readyState !== 1 || flow?.paused) continue;
+    if (flow && message.ack != null) {
+      flow.sent = message.ack;
+      if (flow.sent - flow.parsed >= 4 * ackInterval) {
+        flow.paused = true;
+        flow.gridVersion = t.gridVersion ?? 0;
+      }
+    }
+    ws.send(frame ??= JSON.stringify(message));
+  }
+}
+
 /**
  * One persistent terminal per agent. The terminal outlives browser reloads:
  * output is kept as a screen checkpoint and a tail of PTY bytes and replayed when a client reattaches.
@@ -58,8 +78,24 @@ export class TerminalManager {
     const data = t.pending;
     t.pending = '';
     if (!t.clients.size) return;
-    const frame = JSON.stringify({ type: 'output', id: t.id, data, hasOutput: t.hasOutput });
-    for (const c of t.clients) if (c.readyState === 1) c.send(frame);
+    const ack = t.total % ackInterval < data.length ? t.total : undefined;
+    broadcast(t, { type: 'output', id: t.id, data, hasOutput: t.hasOutput, ack });
+  }
+
+  parsed(ws, { id, instance, offset }) {
+    const t = this.terms.get(id);
+    const flow = ws.delivery?.get(id);
+    if (!flow || !t?.clients.has(ws) || instance !== t.instance ||
+        !Number.isSafeInteger(offset) || offset <= flow.parsed || offset > flow.sent) return;
+    flow.parsed = offset;
+    if (!flow.paused || offset !== flow.sent) return;
+    // Nothing arrived while the parser caught up. Stay live without
+    // resetting the pane or disturbing its selection.
+    if (offset === t.total && flow.gridVersion === (t.gridVersion ?? 0) && !t.exited && t.mark !== offset) {
+      flow.paused = false;
+      return;
+    }
+    this.attach(id, ws, null, { instance, offset, gridVersion: flow.gridVersion }, flow.attachId);
   }
 
   async transcript(id, file) {
@@ -97,7 +133,7 @@ export class TerminalManager {
       if (previous) {
         // A killed TUI may have left an incomplete escape, hidden cursor,
         // mouse capture or scrolling margins behind.
-        boundary = '\x18\x1b[?2026l\x1b[?1049l\x1b[?1000;1002;1003;1004;1006;1016;2004l\x1b[?25h\x1b[r\x1b[999;1H\x1b[0m' +
+        boundary = '\x18\x1b[?2026l\x1b[?1049l\x1b[!p\x1b[20l\x1b[?1000;1002;1003;1004;1006;1016;2004l\x1b[?25h\x1b[r\x1b[999;1H\x1b[0m' +
           '\r\n'.repeat(rows) + '\x1b[90m──── session restarted ' + new Date().toLocaleString() + ' ────\x1b[0m\r\n';
       }
     }
@@ -144,7 +180,7 @@ export class TerminalManager {
       this.signal(id, 'exit', exitCode);
       term.exited = true;
       term.exitCode = exitCode;
-      for (const c of term.clients) if (c.readyState === 1) c.send(JSON.stringify({ type: 'exit', id, exitCode }));
+      broadcast(term, { type: 'exit', id, exitCode });
     });
     this.terms.set(id, term);
     this.signal(id, 'start');
@@ -156,6 +192,7 @@ export class TerminalManager {
     if (!t) return;
     this.drain(t);
     t.clients.add(ws);
+    ws.delivery?.set(id, { parsed: t.total, sent: t.total, attachId });
     t.detachedAt = 0;
     // markOffset: where in the replayed output the last prompt was pasted, so the client can
     // recreate its "output since the prompt" marker after a page reload.
@@ -164,7 +201,10 @@ export class TerminalManager {
     // A cached emulator already parsed the prefix, including any incomplete
     // escape sequence. Only continue the same process with a gap-free suffix.
     // Offsets are JS string lengths, as in recordSize and the review marker.
+    const missed = resume?.gridVersion == null ? undefined : (t.gridVersion ?? 0) - resume.gridVersion;
     const continued = !snapshot && !t.exited && resume?.instance === t.instance &&
+      (missed == null || (Number.isSafeInteger(missed) && missed >= 0 && missed < t.sizes.length &&
+        t.sizes.at(-1 - missed)[0] <= resume.offset && (!missed || t.sizes.at(-missed)[0] >= resume.offset))) &&
       Number.isSafeInteger(resume?.offset) && resume.offset >= (t.rawStart ?? start) && resume.offset <= t.total &&
       resume.offset >= t.sizes[0][0];
     const from = continued ? resume.offset : start;
@@ -172,7 +212,7 @@ export class TerminalManager {
     const append = !!snapshot?.data && buffer.startsWith(snapshot.data);
     ws.send(JSON.stringify({ type: 'replay', id, attachId, instance: t.instance, hasOutput: !!t.hasOutput,
       total: t.total, continued, append, orderedResize: true, cols: t.cols, rows: t.rows,
-      sizes: append ? [] : replaySizes(t, from),
+      gridVersion: t.gridVersion ?? 0, sizes: append ? [] : replaySizes(t, from, continued ? missed : undefined),
       data: buffer.slice(append ? snapshot.data.length : from - start),
       exited: t.exited, exitCode: t.exitCode, shellOnly: !t.command, cwd: t.cwd, markOffset }));
   }
@@ -184,6 +224,7 @@ export class TerminalManager {
       else this.fitClients(t.id);
     }
     ws.grids?.clear();
+    ws.delivery?.clear();
   }
 
   // A PTY has one grid even when two windows show the same thread. Use
@@ -241,7 +282,7 @@ export class TerminalManager {
     t.mark = t.total;
     t.lastInput = Date.now();
     t.draft = true;
-    for (const c of t.clients) if (c.readyState === 1) c.send(JSON.stringify({ type: 'mark', id }));
+    broadcast(t, { type: 'mark', id });
     const paste = `\x1b[200~${clean}\x1b[201~`;
     t.proc.write(paste);
     if (submit) {
@@ -282,8 +323,7 @@ export class TerminalManager {
     t.rows = rows;
     recordSize(t);
     compactScreen(t);
-    const frame = JSON.stringify({ type: 'grid', id, instance: t.instance, cols, rows });
-    for (const c of t.clients) if (c.readyState === 1) c.send(frame);
+    broadcast(t, { type: 'grid', id, instance: t.instance, gridVersion: t.gridVersion, cols, rows });
     if (t.total) t.dirty = true;
   }
 

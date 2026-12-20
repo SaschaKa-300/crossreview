@@ -84,6 +84,30 @@ export function linesOf(buffer, start = 0, end = buffer.length) {
   return lines.join('\n').trimEnd();
 }
 
+// xterm 6 leaves the old columns allocated on screens without reflow.
+// Both its DOM renderer and its serializer read to the physical end of
+// those rows. Clip only non-reflowing buffers, never normal reflowed text.
+export function limitColumns(term) {
+  let width = term.cols;
+  term.onResize(({ cols }) => {
+    const shrinking = cols < width;
+    width = cols;
+    if (!shrinking) return;
+    const buffers = term._core?.buffers;
+    if (!buffers) return;
+    for (const b of [buffers.normal, buffers.alt]) {
+      if (b._isReflowEnabled) continue;
+      const blank = b.getNullCell();
+      for (let i = 0; i < b.lines.length; i++) {
+        const line = b.lines.get(i);
+        if (line.length <= cols) continue;
+        if (line.getWidth(cols - 1) === 2) line.setCell(cols - 1, blank);
+        line.resize(cols, blank);
+      }
+    }
+  });
+}
+
 // A recording that leaves the alternate screen would otherwise end on
 // whatever was underneath it (often just the CLI's welcome screen).
 export function preserveHistory(term, inline, enabled = () => true) {
@@ -96,6 +120,7 @@ export function preserveHistory(term, inline, enabled = () => true) {
 
 export function bindTerminal(p, id, body, jump, readOutput) {
   const { term, fit } = p;
+  if (term.onResize) limitColumns(term);
   const agy = p.agent?.kind === 'agy';
   let historyOnly = false;
   // Keep normal scrollback on redraw. Live full-screen TUIs and replacement
@@ -278,8 +303,8 @@ export function bindTerminal(p, id, body, jump, readOutput) {
   // Coalesce a stream of small chunks into one repair after a large burst.
   // Limit the wait for agents that keep streaming progress indefinitely.
   let burstTimer, volume = 0, lastWrite = 0;
-  p.write = (data) => p.afterReplay(() => {
-    term.write(data);
+  p.write = (data, parsed) => p.afterReplay(() => {
+    term.write(data, parsed);
     if (document.hidden) return;
     const now = performance.now();
     if (now - lastWrite > 250 && !burstTimer) volume = 0;
@@ -321,7 +346,7 @@ export function bindTerminal(p, id, body, jump, readOutput) {
   p.replay = (msg, done) => {
     // A cached pane may need a full replay after a long gap. Capture the
     // line the user was reading before resetting that same emulator.
-    const place = !msg.continued && (p.suspended ? anchor(term) : positions.get(id));
+    const place = !msg.continued && (generation ? anchor(term) : positions.get(id));
     p.suspended = false;
     p.orderedResize = !!msg.orderedResize;
     if (agy) term.options.scrollOnEraseInDisplay = !p.shellOnly;
@@ -383,7 +408,7 @@ export function bindTerminal(p, id, body, jump, readOutput) {
     // clears the screen but leaves a partial CSI, OSC or DCS in progress.
     // Cancel it before resetting. A gap-free continuation needs that state.
     if (token === 1) next();
-    else term.write(msg.continued ? '' : '\x18', () => {
+    else term.write(msg.continued ? '' : '\x18\x1b[?25h\x1b[20l', () => {
       if (p.disposed || token !== generation) return;
       if (!msg.continued) term.reset();
       next();

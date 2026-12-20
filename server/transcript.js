@@ -17,12 +17,18 @@ export function decodeTranscript(raw) {
 export function recordSize(t) {
   const last = t.sizes.at(-1);
   if (last && last[1] === t.cols && last[2] === t.rows) return;
-  if (last?.[0] === t.total) t.sizes.pop();
+  // Shrinking and expanding a populated screen can scroll or clip cells
+  // even when the PTY prints nothing between the two resizes.
+  if (!t.total && last) t.sizes.pop();
+  t.gridVersion = (t.gridVersion ?? 0) + 1;
   t.sizes.push([t.total, t.cols, t.rows]);
 }
 
-export function replaySizes(t, first = t.total - t.buffer.length) {
-  const start = t.sizes.findLastIndex(([offset]) => offset <= first);
+export function replaySizes(t, first = t.total - t.buffer.length, missed) {
+  // A byte offset alone cannot tell which same-offset resizes the client
+  // already applied. The first entry describes its starting grid.
+  const start = missed == null ? t.sizes.findLastIndex(([offset]) => offset <= first)
+    : t.sizes.length - 1 - missed;
   return t.sizes.slice(Math.max(start, 0)).map(([offset, cols, rows], i) => [i ? offset - first : 0, cols, rows]);
 }
 

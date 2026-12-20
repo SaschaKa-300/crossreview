@@ -183,6 +183,7 @@ function connect() {
           pane.stopped = false;
           pane.instance = msg.instance;
           pane.offset = msg.total;
+          pane.gridVersion = msg.gridVersion;
           pane.hasOutput = msg.hasOutput;
           pane.composer.mode(msg.shellOnly);
           pane.asleep = false;
@@ -204,7 +205,10 @@ function connect() {
         }
         break;
       case 'grid':
-        if (pane && !pane.suspended && pane.instance === msg.instance) pane.grid(msg);
+        if (pane && !pane.suspended && pane.instance === msg.instance) {
+          pane.gridVersion = msg.gridVersion;
+          pane.grid(msg);
+        }
         break;
       case 'mark':
         // Queued behind earlier output, so the marker lands exactly where the prompt was pasted.
@@ -217,7 +221,12 @@ function connect() {
         if (pane && !pane.suspended) {
           pane.offset += msg.data.length;
           pane.hasOutput = msg.hasOutput;
-          pane.write(msg.data);
+          const instance = pane.instance;
+          pane.write(msg.data, msg.ack == null ? undefined : () => {
+            if (ws === S.sock && !pane.suspended && !pane.disposed && pane.instance === instance) {
+              send({ type: 'parsed', id: msg.id, instance, offset: msg.ack });
+            }
+          });
           if (S.loop?.phase === 'reviewing' && S.loop.reviewers.includes(pane.agent.id)) checkReplies();
         }
         break;
@@ -508,8 +517,9 @@ function attachPane(id, start = false) {
   p.attached = true;
   p.attachId = ++nextAttach;
   p.awaitingReplay = true;
-  const resume = p.suspended && !start ? { instance: p.instance, offset: p.offset } : undefined;
-  send({ type: 'attach', start, id: p.id, attachId: p.attachId, ...size, resume });
+  const resume = p.suspended && !start
+    ? { instance: p.instance, offset: p.offset, gridVersion: p.gridVersion } : undefined;
+  send({ type: 'attach', start, id: p.id, attachId: p.attachId, flowControl: true, ...size, resume });
 }
 
 function stopPane(id) {

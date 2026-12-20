@@ -625,11 +625,11 @@ test('terminal transcripts preserve grid boundaries across restarts and scrollba
   t.buffer += '\r\nnext';
   t.total = t.buffer.length;
   const saved = decodeTranscript(encodeTranscript(t));
-  assert.deepEqual(saved.sizes, [[0, 120, 35], [mark, 70, 35]]);
+  assert.deepEqual(saved.sizes, [[0, 120, 35], [mark, 80, 35], [mark, 70, 35]]);
   assert.equal(saved.data, t.buffer);
   assert.deepEqual(decodeTranscript(t.buffer), { data: t.buffer, sizes: [] });
   t.buffer = t.buffer.slice(2);
-  assert.deepEqual(replaySizes(t), [[0, 120, 35], [mark - 2, 70, 35]]);
+  assert.deepEqual(replaySizes(t), [[0, 120, 35], [mark - 2, 80, 35], [mark - 2, 70, 35]]);
   t.buffer = 'next';
   assert.deepEqual(replaySizes(t), [[0, 70, 35]]);
 });
@@ -662,6 +662,99 @@ test('reattaching to a live terminal resumes inside a redraw and preserves marke
     assert.equal(invalid.continued, false);
     assert.equal(invalid.data, term.buffer);
   }
+});
+
+test('slow terminal readers catch up independently, including silent resizes, markers and exit', async () => {
+  const { TerminalManager } = await import('../server/pty.js');
+  const manager = new TerminalManager();
+  clearInterval(manager.flusher);
+  const id = 'stream', instance = 'live';
+  const term = { id, instance, clients: new Set(), cols: 80, rows: 24, sizes: [[0, 80, 24]],
+    total: 0, scrollback: '', get buffer() { return this.scrollback; }, proc: { resize() {}, write() {} } };
+  manager.terms.set(id, term);
+  const client = () => ({ delivery: new Map(), readyState: 1, frames: [],
+    send(json) { this.frames.push(JSON.parse(json)); } });
+  const slow = client(), fast = client();
+  manager.attach(id, slow, null, null, 17);
+  manager.attach(id, fast);
+  function write(data) {
+    term.scrollback += data;
+    term.total += data.length;
+    term.pending = data;
+    manager.drain(term);
+    manager.parsed(fast, { id, instance, offset: fast.frames.at(-1).ack });
+  }
+  for (let i = 0; i < 4; i++) write('x'.repeat(128 * 1024));
+  const ack = { id, instance, offset: slow.frames.at(-1).ack };
+  manager.resize(id, 32, 24);
+  manager.resize(id, 80, 24);
+  write('after resize');
+  manager.paste(id, 'review');
+  write('final');
+  assert.equal(fast.frames.at(-1).data, 'final');
+  manager.parsed(slow, { ...ack, instance: 'old' });
+  manager.parsed(slow, { ...ack, offset: ack.offset + 1 });
+  assert.equal(slow.frames.length, 5);
+  manager.parsed(slow, ack);
+  const replay = slow.frames.at(-1);
+  assert.equal(replay.attachId, 17);
+  assert.equal(replay.continued, true);
+  assert.equal(replay.data, 'after resizefinal');
+  assert.equal(replay.markOffset, 'after resize'.length);
+  assert.deepEqual(replay.sizes, [[0, 80, 24], [0, 32, 24], [0, 80, 24]]);
+  manager.parsed(slow, ack);
+  assert.equal(slow.frames.length, 6);
+  write('live');
+  assert.equal(slow.frames.at(-1).data, 'live');
+  // Start another stalled delivery, this time with an exit during the gap.
+  write('x'.repeat(512 * 1024));
+  const last = slow.frames.at(-1).ack;
+  write('done');
+  term.exited = true;
+  term.exitCode = 4;
+  manager.parsed(slow, { id, instance, offset: last });
+  assert.equal(slow.frames.at(-1).exitCode, 4);
+  assert.ok(slow.frames.at(-1).data.endsWith('done'));
+  manager.detach(slow);
+  assert.equal(slow.delivery.size, 0);
+});
+
+test('terminal shrink clips stale columns and split glyphs only on non-reflowing screens', async t => {
+  const { default: xterm } = await import('@xterm/xterm');
+  const { limitColumns } = await import('../public/terminal-view.js');
+  const { compactScreen, useUnicode } = await import('../server/screen.js');
+  const { recordSize } = await import('../server/transcript.js');
+  const make = windowsPty => {
+    const term = new xterm.Terminal({ allowProposedApi: true, cols: 65, rows: 12, windowsPty });
+    useUnicode(term);
+    limitColumns(term);
+    t.after(() => term.dispose());
+    return term;
+  };
+  const text = 'a'.repeat(31) + '🚀' + 'b'.repeat(32) + '\r\nsecond';
+  for (const legacy of [true, false]) {
+    const term = make(legacy ? { backend: 'conpty', buildNumber: 19045 } : undefined);
+    await new Promise(resolve => term.write((legacy ? '' : '\x1b[?1049h') + text, resolve));
+    term.resize(32, 12);
+    const line = term.buffer.active.getLine(0);
+    assert.equal(line.length, 32);
+    assert.equal(line.getCell(31).getWidth(), 1);
+    assert.equal(line.translateToString(true), 'a'.repeat(31));
+    term.resize(65, 12);
+    assert.equal(term.buffer.active.getLine(0).translateToString(true), 'a'.repeat(31));
+  }
+  const data = '\x1b[?1049h' + text;
+  const p = { sizes: [[0, 65, 12]], rows: 12, scrollback: data, total: data.length };
+  for (let i = 0; i < 64; i++) {
+    p.cols = i % 2 ? 65 : 32;
+    recordSize(p);
+  }
+  await compactScreen(p);
+  assert.equal(p.sizes.length, 1);
+  const restored = make();
+  await new Promise(resolve => restored.write(p.scrollback, resolve));
+  assert.equal(restored.buffer.active.getLine(0).translateToString(true), 'a'.repeat(31));
+  assert.equal(restored.buffer.active.getLine(1).translateToString(true), 'second');
 });
 
 test('long terminal recordings preserve static cells, alternate screen, wheel encoding and live offsets', async t => {
@@ -743,6 +836,39 @@ test('checkpoints preserve saved cursors, styles, margins and pending wide-chara
     assert.equal(cell(actual, 5).getCell(5).getFgColor(), 2);
     assert.ok(cell(actual, 5).getCell(5).isBold());
     assert.equal(cell(actual, 8).getCell(0).getFgColor(), 3);
+  }
+});
+
+test('checkpoint matches a running terminal across redraws, mode changes and a return to the shell', async () => {
+  const { default: xterm } = await import('@xterm/xterm');
+  const { compactScreen, useUnicode } = await import('../server/screen.js');
+  async function screen(data) {
+    const term = new xterm.Terminal({ allowProposedApi: true, cols: 32, rows: 12 });
+    try {
+      useUnicode(term);
+      await new Promise(resolve => term.write(data, resolve));
+      const b = term.buffer.active;
+      return [b.type, b.cursorX, b.cursorY, ...Array.from({ length: 12 },
+        (_, i) => b.getLine(b.baseY + i).translateToString(true))];
+    } finally { term.dispose(); }
+  }
+  for (const [head, tail] of [
+    ['\x1b[3g\x1b[5G\x1bH\r\x1b[20h\x1b(0lqq', 'qk\x1b(B\n\ttext'],
+    ['\x1b[?1049h\x1b)0\x0elqq', 'qk\x0f\r\nnormal'],
+    ['shell\x1b[3;10r\x1b[5;1H\x1b[?1049h\x1b[Hprogress', '\x1b[?1049l\x1b[10;1H\nTest'],
+    ['x'.repeat(32) + 'wrapped\x1b[H\x1b[2K', '\x1b[3;1Hnext'],
+    ['x'.repeat(32) + 'wrapped\x1b[2;1H\x1b[1X', '\x1b[3;1Hnext'],
+    ['\x1b[?1049hHeader\x1b[?7l\x1b[3;31H字x\x1b[12;1HFooter', '\x1b[6;1Hnext'],
+  ]) {
+    // Place the boundary immediately before a new escape, as in a
+    // long-running application that is updating its progress display.
+    const before = '\rworking'.repeat(31000) + '\r\x1b[2K' + head;
+    const after = '\x1b[0m' + tail;
+    const data = before + after + '\x07'.repeat(320000 - after.length);
+    const p = { scrollback: data, total: data.length, sizes: [[0, 32, 12]] };
+    await compactScreen(p);
+    assert.ok(p.rawStart >= before.length);
+    assert.deepEqual(await screen(p.scrollback), await screen(head + after));
   }
 });
 

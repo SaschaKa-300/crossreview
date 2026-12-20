@@ -100,5 +100,26 @@ test('live terminal survives delayed thread switches, reload, scrolling and resi
   assert.equal(await top(), anchor);
   await page.locator('.jump-latest').click();
   await visible('Sample 90');
+  // Hold all messages before the parser. The PTY should finish without
+  // waiting for this browser, and delivery should be bounded per pane.
+  await page.evaluate(() => { window.held = []; });
+  fs.writeFileSync(path.join(repo, 'burst'), '');
+  await page.waitForFunction(async id => {
+    const r = await fetch('/api/terminal/output?agent=stream&t=' + id);
+    return (await r.json()).data.includes('Burst complete');
+  }, first.id, { polling: 250 });
+  const queued = await page.evaluate(() => {
+    let length = 0;
+    for (const { msg, deliver } of window.held) {
+      if (msg.type === 'output') length += msg.data.length;
+      deliver();
+    }
+    window.held = null;
+    return length;
+  });
+  assert.ok(queued < 768 * 1024, 'too much unparsed output: ' + queued);
+  await visible('Burst complete');
+  await visible('Output 13999');
+  assert.equal((await rows.textContent()).split('Burst').length - 1, 1);
   assert.deepEqual(errors, []);
 });

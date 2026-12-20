@@ -1030,11 +1030,15 @@ wss.on('connection', (ws) => {
         break;
       }
       case 'attach':
+        if (msg.flowControl) ws.delivery ??= new Map();
         attach(ws, msg).catch((e) => {
           if (!ws.watching?.has(msg.id) || ws.readyState !== 1) return;
           activity.signal(msg.id, 'exit', 1);
           ws.send(JSON.stringify({ type: 'exit', id: msg.id, attachId: msg.attachId, error: e.message }));
         });
+        break;
+      case 'parsed':
+        terms.parsed(ws, msg);
         break;
       case 'detach':
         terms.detach(ws);
