@@ -64,8 +64,12 @@ A local workspace for running **Claude Code**, **Codex** and **Antigravity** sid
   buttons, or right-click it to find both actions.
   In source view, Ctrl+A selects just the file. Save with Ctrl+S (⌘A and ⌘S on Mac).
   Editing supports regular UTF-8 text files up to 2 MB. If another editor or agent changes the file, the save stops and your draft stays open.
-  Markdown and HTML render automatically. **Source** shows the original file. Previews support inline CSS and embedded
-  raster images. Scripts, linked assets and external navigation are disabled.
+  Markdown and HTML open in a static preview. **Source** shows the original file.
+- **Interactive HTML.** For a trusted page, choose **Run HTML** to use forms, filters, charts and pagination.
+  The page can load scripts, styles, images and data such as JSON and CSV from its folder and subfolders.
+  **Expand** preserves your place. **Reload HTML** reopens the original page from disk, including reports over 2 MB.
+  Check **Online** before running only if you trust the page and its external libraries to make HTTPS requests.
+  This setting resets after each run. **Stop** returns to the file. Pages that require a backend still need their own server.
 - **PDFs and images.** PDFs use the browser’s built-in PDF viewer. Click an image to zoom, use **Fit** to
   restore the view or click the percentage for actual size. SVG retains **Source** and **Edit**.
   Common images such as PNG, JPEG, GIF, WebP, AVIF, BMP and ICO display directly. A local decoder loads

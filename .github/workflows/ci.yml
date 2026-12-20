@@ -25,6 +25,9 @@ jobs:
       - name: Check terminal rendering in Chrome
         if: matrix.os == 'windows-latest' && matrix.node == 24
         run: npm run test:terminal
+      - name: Check interactive HTML in Chrome
+        if: matrix.os == 'windows-latest' && matrix.node == 24
+        run: npm run test:html
       - name: Measure Windows performance
         if: matrix.os == 'windows-latest' && matrix.node == 24
         run: node test/performance.mjs

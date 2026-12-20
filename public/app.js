@@ -981,9 +981,11 @@ function closeViewer() {
 
 function showFile(file, heading, edit = false) {
   const path = file.path;
+  let running;
   const size = () => file.size >= 1048576 ? (file.size / 1048576).toFixed(1) + ' MB' : (file.size / 1024).toFixed(1) + ' KB';
-  const title = () => (heading || `${tilde(path)}  ·  ${size()}`) + (file.truncated ? ' (truncated)' : '');
+  const title = (name = tilde(path)) => (heading || `${name}  ·  ${size()}`) + (file.truncated && !running ? ' (truncated)' : '');
   if (file.binary) return openViewer(title(), file.media ? mediaView(h, file) : h('div', { class: 'empty' }, 'Binary file'), path);
+  const html = /\.html?$/i.test(path);
   let preview = !!(file.preview || file.media);
   const read = () => {
     if (!preview) return sourceView(h, file.content, false);
@@ -993,14 +995,67 @@ function showFile(file, heading, edit = false) {
   const tools = $('#viewer-tools');
   const insert = $('#viewer-insert');
 
+  async function runHtml(button, online) {
+    button.disabled = true;
+    try {
+      const { id, url } = await api('POST', '/api/html-preview', { path, online });
+      const release = () => api('DELETE', '/api/html-preview/' + id).catch(() => {});
+      if (!button.isConnected) { release(); return; }
+      const frame = h('iframe', {
+        title: 'Interactive HTML', src: url, referrerpolicy: 'no-referrer',
+        sandbox: 'allow-scripts allow-forms allow-same-origin', style: { background: 'white' },
+      });
+      frame.dispose = () => {
+        running = null;
+        $('#viewer').classList.remove('expanded');
+        release();
+      };
+      running = frame;
+      showContent(frame);
+      controls();
+    } catch (e) { toast(e.message, 'err'); }
+    finally { button.disabled = false; }
+  }
+
   function controls() {
     tools.replaceChildren();
+    const label = $('#viewer-title');
+    label.title = title();
+    label.textContent = html ? title(basename(path)) : label.title;
     insert.classList.remove('hidden');
-    if (file.preview || file.media) tools.append(h('button', { id: 'viewer-toggle', class: 'ghost small', onclick: () => {
-      preview = !preview;
-      controls();
+    if (running) {
+      insert.classList.add('hidden');
+      const expand = h('button', { class: 'ghost small', title: 'Expand', 'aria-label': 'Expand',
+        onclick: () => {
+          const full = $('#viewer').classList.toggle('expanded');
+          expand.title = full ? 'Restore' : 'Expand';
+          expand.setAttribute('aria-label', expand.title);
+          expand.replaceChildren(icon(full ? 'columns' : 'expand', 15));
+        },
+      }, icon('expand', 15));
+      tools.append(
+        h('button', { class: 'ghost small', title: 'Reload HTML', 'aria-label': 'Reload HTML',
+          onclick: () => { running.src = running.src; } }, icon('retry', 15)),
+        expand,
+        h('button', { class: 'ghost small', onclick: () => { showContent(read()); controls(); } }, 'Stop'),
+      );
+    } else if (html) {
+      const online = h('input', { type: 'checkbox' });
+      tools.append(
+        h('label', { class: 'html-online',
+          title: 'Allow HTTPS requests and third-party scripts for this run. Only enable for trusted pages.',
+        }, online, 'Online'),
+        h('button', { class: 'primary small',
+          title: 'Run trusted HTML with scripts and local web and data files from this folder',
+          onclick: e => runHtml(e.currentTarget, online.checked),
+        }, icon('play', 14), 'Run HTML'),
+      );
+    }
+    if (file.preview || file.media || running) tools.append(h('button', { id: 'viewer-toggle', class: 'ghost small', onclick: () => {
+      preview = running ? false : !preview;
       showContent(read());
-    } }, preview ? 'Source' : 'Preview'));
+      controls();
+    } }, running || preview ? 'Source' : 'Preview'));
     if (file.revision) tools.append(h('button', { class: 'ghost small', onclick: () => {
       const current = $('#viewer-body textarea');
       const top = current?.scrollTop, left = current?.scrollLeft;

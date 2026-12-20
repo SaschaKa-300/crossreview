@@ -10,6 +10,7 @@ import express from 'express';
 import { WebSocketServer } from 'ws';
 import { loadConfig, mergeConfig, saveConfig, resolveRepos, expandHome, CONFIG_PATH, CONFIG_DIR, DEFAULT_PROMPTS, AGENT_PRESETS, activeAgents } from './config.js';
 import { createFile, createFolder, mediaFile, readFileView, saveFile } from './files.js';
+import { htmlPreviews } from './html-preview.js';
 import { Changes } from './changes.js';
 import { currentReview, markedReview } from '../public/review-text.js';
 import { antigravityReply, nativeReply, reviewOutput, terminalOutput } from './replies.js';
@@ -224,9 +225,12 @@ const okHost = (h) => h === `127.0.0.1:${PORT}` || h === `localhost:${PORT}`;
 const okOrigin = (o) => !o || o === `http://127.0.0.1:${PORT}` || o === `http://localhost:${PORT}`;
 
 const app = express();
+const previews = htmlPreviews(PORT);
+app.use(previews.serve);
 app.use((req, res, next) => {
   if (!okHost(req.headers.host) || !okOrigin(req.headers.origin)) return res.status(403).send('Forbidden');
   if (req.method !== 'GET' && req.headers['x-workbench'] !== '1') return res.status(403).send('Missing header');
+  res.set('Content-Security-Policy', "frame-ancestors 'none'");
   next();
 });
 // Even JSON attachments are files. Preserve their bytes instead of parsing them as an API body.
@@ -423,6 +427,13 @@ app.post('/api/reveal', wrap(async (req, res) => {
 app.get('/api/file', wrap(async (req, res) => {
   res.json(await readFileView(req.query.path, allowedRoots(), req.query.preview === '1'));
 }));
+app.post('/api/html-preview', wrap(async (req, res) => {
+  res.json(await previews.open(req.body.path, allowedRoots(), req.body.online));
+}));
+app.delete('/api/html-preview/:id', (req, res) => {
+  previews.close(req.params.id);
+  res.json({ ok: true });
+});
 app.get('/api/file/media', wrap(async (req, res) => {
   const file = req.query.path;
   const { actual, mime } = await mediaFile(file, allowedRoots());

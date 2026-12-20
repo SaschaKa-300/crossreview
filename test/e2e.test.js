@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
@@ -317,6 +318,37 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     assert.match(opened.preview.body, /<h1>New notes/);
     await assert.rejects(api('PUT', '/api/file', { path: empty.path, revision: empty.revision, content: 'stale' }), /changed on disk/);
     await assert.rejects(api('POST', '/api/file', { directory: r.path, name: 'new notes.md' }), /already in use/);
+
+    // Interactive pages use a separate virtual host with only their local
+    // web files, including large reports that exceed the source editor limit.
+    const report = path.join(folder.path, 'Report #1 ü.html');
+    fs.writeFileSync(report, '<!doctype html>' + ' '.repeat(2 * 1024 * 1024) + '<p>Last row</p>');
+    fs.writeFileSync(path.join(folder.path, '.hidden.json'), '{}');
+    fs.writeFileSync(path.join(folder.path, 'rows.json'), '[1,2,3]');
+    fs.symlinkSync(home, path.join(folder.path, 'link'), IS_WIN ? 'junction' : 'dir');
+    const htmlSession = await api('POST', '/api/html-preview', { path: report });
+    const previewUrl = new URL(htmlSession.url);
+    const requestPreview = (resource, headers = {}) => new Promise((resolve, reject) => {
+      http.get({ host: '127.0.0.1', port, path: resource, headers: { Host: previewUrl.host, ...headers } }, response => {
+        let body = '';
+        response.setEncoding('utf8');
+        response.on('data', chunk => { body += chunk; });
+        response.on('end', () => resolve({ status: response.statusCode, body, headers: response.headers }));
+      }).on('error', reject);
+    });
+    const reportPage = await requestPreview(previewUrl.pathname);
+    assert.equal(reportPage.status, 200);
+    assert.ok(reportPage.body.endsWith('<p>Last row</p>'));
+    assert.match(reportPage.headers['content-security-policy'], /sandbox .*allow-scripts/);
+    assert.equal((await requestPreview('/rows.json?v=1')).body, '[1,2,3]');
+    for (const resource of ['/api/state', '/.hidden.json', '/link/config.json', '/%2e%2e/login.js', '/missing.js']) {
+      assert.equal((await requestPreview(resource)).status, 404);
+    }
+    assert.equal((await requestPreview('/rows.json', { Origin: 'https://example.org' })).status, 404);
+    await assert.rejects(api('POST', '/api/html-preview', { path: path.join(repo, 'login.js') }), /HTML file/);
+    await api('DELETE', '/api/html-preview/' + htmlSession.id);
+    assert.equal((await requestPreview('/rows.json')).status, 403);
+    fs.unlinkSync(path.join(folder.path, 'link'));
 
     // The browser streams the media separately, including partial PDF requests.
     const media = (name) => base + '/api/file/media?path=' + encodeURIComponent(path.join(repo, name));

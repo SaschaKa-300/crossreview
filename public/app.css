@@ -273,6 +273,13 @@ body.tinted #topbar { background: linear-gradient(100deg, color-mix(in srgb, var
 #viewer-body { flex: 1; overflow: auto; font: 12px/1.5 var(--mono); }
 #viewer-tools { display: flex; gap: 5px; }
 #viewer-tools:empty { display: none; }
+#viewer.expanded { top: 0; width: 100%; }
+#viewer-tools button { white-space: nowrap; }
+.html-online { display: flex; align-items: center; gap: 4px; padding-right: 5px; cursor: pointer; font-family: var(--sans); }
+@media (max-width: 550px) {
+  .viewer-head { flex-wrap: wrap; gap: 4px; }
+  #viewer-title { max-width: 100%; }
+}
 .source-view { display: flex; height: 100%; overflow: hidden; }
 .line-numbers { flex: none; color: var(--muted); padding: 10px 1ch 0 0; white-space: pre; text-align: right; user-select: none; }
 .file-source { flex: 1; resize: none; padding: 10px; white-space: pre; overflow: auto; font: inherit; tab-size: 4; border: 0; border-radius: 0; }

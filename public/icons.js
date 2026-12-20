@@ -1,5 +1,6 @@
 // Fixed strokes stay legible in the narrow pane controls and at fractional display scales.
 const paths = {
+  play: 'M6 4L20 12L6 20Z',
   more: 'M4 12h1m6.5 0h1m6.5 0h1',
   pin: 'M14 3L21 10L18 11L14 15L13 20L4 11L9 10L13 6ZM8.5 15.5L3 21',
   inbox: 'M3 13L6 4H18L21 13V20H3ZM3 13H8L10 16H14L16 13H21',

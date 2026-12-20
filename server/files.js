@@ -12,7 +12,7 @@ const revision = (data) => createHash('sha256').update(data).digest('hex');
 
 // Resolve parent junctions/symlinks before writing. Never replace a symlink
 // with an ordinary file or write through one to a different workspace.
-async function checkedPath(input, roots) {
+export async function checkedPath(input, roots) {
   if (typeof input !== 'string' || !path.isAbsolute(input)) throw new Error('Expected an absolute workspace path');
   const target = path.resolve(input);
   for (const root of roots) {
