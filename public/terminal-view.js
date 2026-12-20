@@ -77,11 +77,152 @@ export function linesOf(buffer, start = 0, end = buffer.length) {
   for (let i = start; i < end; i++) {
     const line = buffer.getLine(i);
     if (!line) continue;
-    const text = line.translateToString(!buffer.getLine(i + 1)?.isWrapped);
+    const next = buffer.getLine(i + 1);
+    // Drop the padding before an early wide wrap, never a typed space.
+    const last = line.length - 1;
+    const pad = next?.isWrapped && next.getCell?.(0)?.getWidth() === 2 &&
+      line.getCell(last).getWidth() === 1 && !line.getCell(last).getChars();
+    const text = line.translateToString(!next?.isWrapped, 0, pad ? last : undefined);
     if (line.isWrapped && lines.length) lines[lines.length - 1] += text;
     else lines.push(text);
   }
   return lines.join('\n').trimEnd();
+}
+
+// In no-wrap mode xterm 6 drops a double-width glyph at the right edge
+// but joins its variation selector to the previous cell. It can also
+// leave a printable character inside the second half of a wide glyph.
+// Intercept printable runs only (never escape sequences or raw bytes).
+export function guardRightEdge(term) {
+  const core = term._core;
+  const parser = core?._inputHandler?._parser;
+  const print = parser?._printHandler;
+  if (!print || !parser.setPrintHandler) return;
+  parser.setPrintHandler((data, start, end) => {
+    if (core.coreService.decPrivateModes.wraparound) return print(data, start, end);
+    const b = core.buffer;
+    const cols = term.cols;
+    if (b.x + 2 * (end - start) <= cols) return print(data, start, end);
+    // Let xterm handle the entire prefix and any combining marks on
+    // its last glyph. Only the overflowing suffix needs special care.
+    const unicode = core.unicodeService;
+    // The clipped glyph and its marks can arrive in separate PTY writes.
+    if (b.x === cols - 1 && !parser.precedingJoinState) {
+      while (start < end && !unicode.wcwidth(data[start])) start++;
+    }
+    let remaining = cols - b.x;
+    let i = start;
+    while (i < end && (remaining -= unicode.wcwidth(data[i])) >= 0) i++;
+    if (i > start) print(data, start, i);
+    while (i < end) {
+      b.x = cols - 1;
+      if (unicode.wcwidth(data[i]) === 2) {
+        parser.precedingJoinState = 0;
+        do { i++; } while (i < end && !unicode.wcwidth(data[i]));
+      } else {
+        const from = i++;
+        while (i < end && unicode.wcwidth(data[i]) !== 2) i++;
+        print(data, from, i);
+      }
+    }
+  });
+}
+
+// A two-cell glyph can wrap one column early. The empty cell left behind
+// isn't part of the text, just as in xterm's own reflow calculation.
+function rowWidth(b, y, cols) {
+  const line = b.lines.get(y);
+  return !line.hasContent(cols - 1) && line.getWidth(cols - 1) === 1 &&
+    b.lines.get(y + 1)?.getWidth(0) === 2 ? cols - 1 : cols;
+}
+
+// xterm 6 reflows the cells but clamps the cursor's *old* column. An
+// agent streaming through a resize can then overwrite its own answer.
+// Track the start of the logical line, which survives insertions above
+// it, and count cells from there on the new grid.
+function trackPoint(b, y, x, cols) {
+  if (y < 0 || y >= b.lines.length) return;
+  const atEnd = y === b.lines.length - 1 && x === b.lines.get(y).getTrimmedLength();
+  while (y > 0 && b.lines.get(y).isWrapped) x += rowWidth(b, --y, cols);
+  const marker = b.addMarker(y);
+  return (width) => {
+    let row = marker.line;
+    marker.dispose();
+    // Narrowing a very long line can evict its start from scrollback
+    // while the agent is still appending to the visible end.
+    if (row < 0 && atEnd && b.lines.get(0)?.isWrapped) {
+      row = 0;
+      while (row + 1 < b.lines.length && b.lines.get(row + 1).isWrapped) row++;
+      return { row, x: b.lines.get(row).getTrimmedLength() };
+    }
+    if (row < 0 || row >= b.lines.length) return;
+    while (row + 1 < b.lines.length && b.lines.get(row + 1).isWrapped) {
+      const span = rowWidth(b, row, width);
+      if (x < span) break;
+      x -= span;
+      row++;
+    }
+    // x === width represents a pending wrap, not the last column.
+    const pending = x === width && b.lines.get(row).getTrimmedLength() === width;
+    return { row, x: pending ? width : Math.min(x, width - 1) };
+  };
+}
+
+// A row that starts halfway through a paragraph will usually start at
+// another column after reflow. Carry the exact cell through successive
+// resizes until the user moves or that line leaves the buffer.
+const readingCells = new WeakMap();
+
+export function resizeTerminal(term, cols, rows) {
+  const core = term._core;
+  const b = core?.buffers?.normal;
+  if (cols === term.cols && rows === term.rows) return;
+  const reflow = b?._isReflowEnabled && term.options.reflowCursorLine;
+  const cursor = reflow && trackPoint(b, b.ybase + b.y, b.x, term.cols);
+  const saved = reflow && trackPoint(b, b.savedY, b.savedX, term.cols);
+  const place = readingCells.get(b);
+  const same = place && place.top === b.lines.get(b.ydisp) &&
+    place.line === b.lines.get(b.ydisp + place.delta);
+  const reading = reflow && (same || b.ydisp < b.ybase) &&
+    trackPoint(b, b.ydisp + (same ? place.delta : 0), same ? place.x : 0, term.cols);
+  if (reflow && cols < term.cols) {
+    // xterm 6 inserts reflowed rows backwards in batches. The oldest
+    // batch can run past index zero when scrollback fills. Negative
+    // indices in a rotated ring overwrite its newest rows.
+    const lines = b.lines;
+    const set = lines.set;
+    lines.set = (i, line) => { if (i >= 0) set.call(lines, i, line); };
+    try { term.resize(cols, rows); }
+    finally { lines.set = set; }
+  } else term.resize(cols, rows);
+  // Hidden renderers defer sizing until idle. In the meantime the old
+  // canvas height clamps the scrollbar, and xterm interprets that clamp
+  // as a user scrolling up. Finish sizing before the next write.
+  const renderer = core?._renderService;
+  if (renderer?._isPaused) renderer._pausedResizeTask?.flush();
+  if (!reflow) return;
+  const live = cursor?.(cols);
+  const previous = saved?.(cols);
+  const top = reading && reading(cols);
+  if (live && live.row >= b.ybase && live.row < b.ybase + rows) {
+    b.y = live.row - b.ybase;
+    b.x = live.x;
+  }
+  if (previous) {
+    b.savedY = previous.row;
+    b.savedX = previous.x;
+  }
+  readingCells.delete(b);
+  if (core.buffer === b) {
+    // The viewport can reach the bottom as lines are joined. Clear
+    // xterm's user-scrolling flag then, even if the offset didn't move.
+    const target = reading ? Math.min(top?.row ?? 0, b.ybase) : b.ybase;
+    core._bufferService.scrollLines(target - b.ydisp);
+    if (top) readingCells.set(b, {
+      top: b.lines.get(target), line: b.lines.get(top.row), delta: top.row - target, x: top.x,
+    });
+  }
+  return true;
 }
 
 // xterm 6 leaves the old columns allocated on screens without reflow.
@@ -246,7 +387,6 @@ export function bindTerminal(p, id, body, jump, readOutput) {
     grids.set(key, size);
     return size;
   };
-  const measure = fit.fit.bind(fit);
   fit.fit = () => {
     if (p.suspended || p.replaying || !hasLayout()) return;
     const dims = fit.proposeDimensions();
@@ -260,9 +400,9 @@ export function bindTerminal(p, id, body, jump, readOutput) {
     }
     if (dims.cols === term.cols && dims.rows === term.rows) return;
     const place = anchor(term);
-    measure();
+    const tracked = resizeTerminal(term, dims.cols, dims.rows);
     syncScroll();
-    if (place) restore(term, place);
+    if (place && !tracked) restore(term, place);
     update();
   };
 
@@ -272,9 +412,9 @@ export function bindTerminal(p, id, body, jump, readOutput) {
     term.write('', () => {
       if (p.disposed || (term.cols === cols && term.rows === rows)) return;
       const place = anchor(term);
-      term.resize(cols, rows);
+      const tracked = resizeTerminal(term, cols, rows);
       syncScroll();
-      if (place) restore(term, place);
+      if (place && !tracked) restore(term, place);
       update();
       p.repaint();
     });
@@ -380,7 +520,7 @@ export function bindTerminal(p, id, body, jump, readOutput) {
       while (changes.length && changes[0][0] <= offset) {
         const [, width, height] = changes.shift();
         if (width == null) { p.marker?.dispose(); p.marker = term.registerMarker(0); }
-        else if (width > 1 && height > 0 && width <= 1000 && height <= 500) term.resize(width, height);
+        else if (width > 1 && height > 0 && width <= 1000 && height <= 500) resizeTerminal(term, width, height);
       }
       if (offset < msg.data.length) {
         const start = offset;
@@ -390,7 +530,7 @@ export function bindTerminal(p, id, body, jump, readOutput) {
       }
       p.mount();
       const target = !p.orderedResize && hasLayout() && fit.proposeDimensions();
-      if (target) term.resize(target.cols, target.rows);
+      if (target) resizeTerminal(term, target.cols, target.rows);
       p.replaying = false;
       term.options.disableStdin = historyOnly || !!p.exited;
       if (target && (term.cols !== cols || term.rows !== rows)) p.resize(term);

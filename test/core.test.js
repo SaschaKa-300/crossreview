@@ -757,6 +757,102 @@ test('terminal shrink clips stale columns and split glyphs only on non-reflowing
   assert.equal(restored.buffer.active.getLine(1).translateToString(true), 'second');
 });
 
+test('terminal reflow keeps streaming and saved cursors on the same text through focus and split', async () => {
+  const { default: xterm } = await import('@xterm/xterm');
+  const { resizeTerminal, linesOf } = await import('../public/terminal-view.js');
+  const { useUnicode } = await import('../server/screen.js');
+  for (const windowsPty of [undefined, { backend: 'conpty', buildNumber: 26100 }]) {
+    const term = new xterm.Terminal({ allowProposedApi: true, cols: 65, rows: 18,
+      windowsPty, scrollback: 100, reflowCursorLine: true });
+    const write = data => new Promise(resolve => term.write(data, resolve));
+    useUnicode(term);
+    try {
+      for (const text of ['a'.repeat(45), 'b'.repeat(65), 'c'.repeat(148), 'a🚀漢字d'.repeat(87)]) {
+        term.reset();
+        await write('history\r\n'.repeat(140) + text);
+        for (const [width, height] of [[48, 15], [29, 21], [128, 13], [37, 13], [65, 18]]) {
+          resizeTerminal(term, width, height);
+        }
+        await write('!');
+        assert.ok(linesOf(term.buffer.normal).endsWith(text + '!'));
+        assert.equal(term.buffer.normal.viewportY, term.buffer.normal.baseY);
+        assert.equal(term.markers.length, 0);
+      }
+      term.reset();
+      await write('a'.repeat(45) + '\x1b7\x1b[H');
+      resizeTerminal(term, 32, 18);
+      await write('\x1b8Z');
+      assert.equal(linesOf(term.buffer.normal), 'a'.repeat(45) + 'Z');
+    } finally { term.dispose(); }
+  }
+});
+
+test('terminal reflow keeps the newest cells when a long line exceeds the scrollback limit', async t => {
+  const { default: xterm } = await import('@xterm/xterm');
+  const { resizeTerminal, linesOf } = await import('../public/terminal-view.js');
+  const term = new xterm.Terminal({ allowProposedApi: true, cols: 65, rows: 18,
+    scrollback: 100, reflowCursorLine: true });
+  t.after(() => term.dispose());
+  const write = data => new Promise(resolve => term.write(data, resolve));
+  const data = Array.from({ length: 1500 }, (_, i) => String(i).padStart(6, '0') + '-').join('');
+  await write(data);
+  resizeTerminal(term, 30, 18);
+  await write('DONE');
+  const text = linesOf(term.buffer.normal);
+  assert.ok(text.length > 3000);
+  assert.ok((data + 'DONE').endsWith(text));
+  assert.equal(term.markers.length, 0);
+});
+
+test('terminal reflow holds a reading position inside a long paragraph across repeated resizes', async t => {
+  const { default: xterm } = await import('@xterm/xterm');
+  const { resizeTerminal } = await import('../public/terminal-view.js');
+  const term = new xterm.Terminal({ allowProposedApi: true, cols: 65, rows: 18, reflowCursorLine: true });
+  t.after(() => term.dispose());
+  const text = Array.from({ length: 400 }, (_, i) => 'word' + String(i).padStart(3, '0') + ' ').join('');
+  await new Promise(resolve => term.write(text, resolve));
+  const b = term.buffer.normal;
+  for (const position of [15, 26, 3]) {
+    term.scrollToLine(position);
+    const first = b.getLine(position).translateToString(true);
+    for (let n = 0; n < 4; n++) {
+      resizeTerminal(term, 90, 18);
+      resizeTerminal(term, 65, 18);
+      assert.equal(b.viewportY, position);
+      assert.equal(b.getLine(position).translateToString(true), first);
+    }
+  }
+  term.scrollToBottom();
+  resizeTerminal(term, 90, 18);
+  await new Promise(resolve => term.write('\r\nnext', resolve));
+  assert.equal(b.viewportY, b.baseY);
+});
+
+test('terminal right edge handles split emoji, wide overwrites and significant spaces', async t => {
+  const { default: xterm } = await import('@xterm/xterm');
+  const { useUnicode } = await import('../server/screen.js');
+  const { linesOf } = await import('../public/terminal-view.js');
+  const term = new xterm.Terminal({ allowProposedApi: true, cols: 10, rows: 6 });
+  t.after(() => term.dispose());
+  useUnicode(term);
+  const write = data => new Promise(resolve => term.write(data, resolve));
+  for (const [input, expected] of [
+    ['\x1b[?7l123456789☕️X', '123456789X'],
+    ['\x1b[?7l12345678🚀Z', '12345678 Z'],
+    ['\x1b[?7l12345678🚀', '12345678🚀'],
+    ['123456789🚀X', '123456789🚀X'],
+    ['123456789 漢字', '123456789 漢字'],
+    ['12345678  漢字', '12345678  漢字'],
+  ]) {
+    for (let at = 1; at <= input.length; at++) {
+      term.reset();
+      await write(input.slice(0, at));
+      if (at < input.length) await write(input.slice(at));
+      assert.equal(linesOf(term.buffer.normal), expected, 'split at ' + at + ' in ' + input);
+    }
+  }
+});
+
 test('long terminal recordings preserve static cells, alternate screen, wheel encoding and live offsets', async t => {
   const { default: xterm } = await import('@xterm/xterm');
   const { compactScreen, useUnicode } = await import('../server/screen.js');

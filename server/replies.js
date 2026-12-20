@@ -5,7 +5,7 @@ import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { sessionFile, readPaneSession } from './sessions.js';
 import { markedReview, withoutFooter } from '../public/review-text.js';
-import { linesOf, preserveHistory } from '../public/terminal-view.js';
+import { linesOf, preserveHistory, resizeTerminal } from '../public/terminal-view.js';
 
 function prose(content) {
   if (typeof content === 'string') return content;
@@ -159,7 +159,7 @@ export async function reviewOutput({ data, sizes = [] }, offset = 0) {
   const start = sizes.findLastIndex(([at]) => at <= offset);
   const [, cols, rows] = sizes[start] || [0, 100, 30];
   const term = new xterm.Terminal({
-    allowProposedApi: true, disableStdin: true, scrollback: 10000,
+    allowProposedApi: true, disableStdin: true, scrollback: 10000, reflowCursorLine: true,
     cols: Math.min(cols, 1000), rows: Math.min(rows, 500),
   });
   try {
@@ -178,7 +178,7 @@ export async function reviewOutput({ data, sizes = [] }, offset = 0) {
     const write = (chunk) => chunk && new Promise(done => term.write(chunk, done));
     for (const [at, width, height] of sizes.slice(start + 1)) {
       await write(data.slice(offset, at));
-      term.resize(Math.min(width, 1000), Math.min(height, 500));
+      resizeTerminal(term, Math.min(width, 1000), Math.min(height, 500));
       offset = at;
     }
     await write(data.slice(offset));

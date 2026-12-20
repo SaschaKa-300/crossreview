@@ -4,11 +4,12 @@ import xterm from '@xterm/xterm';
 import serialize from '@xterm/addon-serialize';
 import unicode from '@xterm/addon-unicode11';
 import os from 'node:os';
-import { limitColumns, preserveHistory } from '../public/terminal-view.js';
+import { guardRightEdge, limitColumns, preserveHistory, resizeTerminal } from '../public/terminal-view.js';
 
 export function useUnicode(term) {
   term.loadAddon(new unicode.Unicode11Addon());
   term.unicode.activeVersion = '11';
+  guardRightEdge(term);
 }
 
 const KEEP = 320_000;
@@ -81,43 +82,17 @@ function cursorState(term) {
   return state + move(b.x, row);
 }
 
-function clippedGlyph(term) {
-  const b = term._core.buffer;
-  const last = term.cols - 1;
-  for (let i = b.ybase; i < b.lines.length; i++) {
-    const line = b.lines.get(i);
-    if (line.getWidth(last - 1) === 2 && line.getWidth(last) !== 0) return true;
-  }
-  return false;
-}
-
-function prepareCells(term, scrollback) {
-  // With wrapping disabled, overwriting the right half of a wide
-  // character can leave a second printable glyph in its placeholder.
-  // xterm skips that cell on screen, but the serializer would print it
-  // on a new line and shift every subsequent row.
-  const core = term._core;
-  const last = term.cols - 1;
-  for (const buffer of [core.buffers.normal, core.buffers.alt]) {
+// A cursor move cannot trigger an automatic wrap. Print an actual
+// space when an erased first column would otherwise shift the row.
+function prepareWraps(term, scrollback) {
+  const { normal, alt } = term._core.buffers;
+  for (const buffer of [normal, alt]) {
     const { lines } = buffer;
     for (let i = Math.max(0, lines.length - term.rows - scrollback); i < lines.length; i++) {
       const line = lines.get(i);
-      // A cursor move can't trigger an automatic wrap. Print an actual
-      // space when an erased first column would otherwise shift the row.
       if (line.isWrapped && !line.hasContent(0) && line.getTrimmedLength()) {
         line.setCell(0, buffer.getWhitespaceCell(line.loadCell(0, term.buffer.normal.getNullCell())));
       }
-      if (line.getWidth(last - 1) !== 2 || line.getWidth(last) === 0) continue;
-      const blank = buffer.getNullCell();
-      const glyph = line.getString(last - 1);
-      const width = core.unicodeService.getStringCellWidth(glyph);
-      // A clipped emoji may leave its variation selector attached to
-      // a blank or narrow character. Keep only the occupied columns.
-      if (width < 2) {
-        if (!width) line.setCell(last - 1, blank);
-        else line.setCellFromCodepoint(last - 1, glyph.codePointAt(0), 1, line.loadCell(last - 1, term.buffer.normal.getNullCell()));
-        line.setCell(last, blank);
-      } else line.setCellFromCodepoint(last, 0, 0, blank);
     }
   }
 }
@@ -170,14 +145,11 @@ async function checkpoint(t) {
       while (grid < sizes.length && sizes[grid][0] <= start + end) {
         const [at, width, height] = sizes[grid++];
         await advance(at - start);
-        term.resize(width, height);
+        resizeTerminal(term, width, height);
       }
       await advance(end);
       if (!term._core._inputHandler._parser.currentState && !/[\uDC00-\uDFFF]/.test(data[end])) {
-        // With wrapping disabled, a clipped emoji can leave a combining
-        // mark on an unrelated glyph. Give the next redraw one chunk to
-        // finish before normalizing such a transient screen.
-        if (end !== cut || end === data.length || !clippedGlyph(term)) break;
+        break;
       }
       if (end === data.length) return;
       end = Math.min(end + 8192, data.length);
@@ -185,7 +157,7 @@ async function checkpoint(t) {
     }
     const scrollback = Math.floor(80000 / term.cols);
     const core = term._core;
-    prepareCells(term, scrollback);
+    prepareWraps(term, scrollback);
     let prefix = addon.serialize({ scrollback });
     if (prefix.length > KEEP) prefix = addon.serialize({ scrollback: 0 });
     // The serializer forces wraps with temporary dashes. On a fully

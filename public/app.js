@@ -1,4 +1,4 @@
-import { bindTerminal, linesOf, preserveHistory, recentPanes } from './terminal-view.js';
+import { bindTerminal, guardRightEdge, linesOf, preserveHistory, recentPanes, resizeTerminal } from './terminal-view.js';
 import { currentReview, markedReview, finalReply } from './review-text.js';
 import DOMPurify from '/vendor/dompurify/purify.es.mjs';
 import { workspace } from './layout.js';
@@ -378,6 +378,7 @@ function buildPanes() {
     });
     term.loadAddon(new Unicode11Addon());
     term.unicode.activeVersion = '11';
+    guardRightEdge(term);
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.loadAddon(new WebLinksAddon());
@@ -639,11 +640,12 @@ async function readOutput(id) {
       scrollback: 10000, reflowCursorLine: true, scrollOnEraseInDisplay: true, disableStdin: true });
     reader.loadAddon(new Unicode11Addon());
     reader.unicode.activeVersion = '11';
+    guardRightEdge(reader);
     preserveHistory(reader, () => true);
     let offset = 0;
     for (const [end, cols, rows] of sizes) {
       if (end > offset) await new Promise((resolve) => reader.write(data.slice(offset, end), resolve));
-      if (cols >= 2 && cols <= 1000 && rows > 0 && rows <= 500) reader.resize(cols, rows);
+      if (cols >= 2 && cols <= 1000 && rows > 0 && rows <= 500) resizeTerminal(reader, cols, rows);
       offset = end;
     }
     await new Promise((resolve) => reader.write(data.slice(offset), resolve));

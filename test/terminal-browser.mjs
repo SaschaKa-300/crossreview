@@ -100,6 +100,24 @@ test('live terminal survives delayed thread switches, reload, scrolling and resi
   assert.equal(await top(), anchor);
   await page.locator('.jump-latest').click();
   await visible('Sample 90');
+  // Keep the grid live while the renderer is offscreen, as when a
+  // cached pane rejoins a thread before its intersection callback.
+  const terminal = page.locator('.pane-body .xterm');
+  const height = await page.locator('.xterm-screen').evaluate(el => el.clientHeight);
+  await terminal.evaluate(el => new Promise(resolve => {
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) return;
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(el);
+    el.style.transform = 'translateY(200vh)';
+  }));
+  await page.setViewportSize({ width: 980, height: 565 });
+  await page.waitForFunction(old => document.querySelector('.xterm-screen').clientHeight < old, height);
+  await terminal.evaluate(el => el.style.removeProperty('transform'));
+  await visible('Sample 90');
+  assert.ok(await page.locator('.jump-latest').isHidden());
   // Hold all messages before the parser. The PTY should finish without
   // waiting for this browser, and delivery should be bounded per pane.
   await page.evaluate(() => { window.held = []; });
