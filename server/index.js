@@ -216,9 +216,14 @@ function ensureAgent(ws, agentId, size = {}) {
 }
 function requireAgent(ws, agentId) {
   const agent = agentById(agentId);
-  if (!agent || agent.enabled === false || !terms.hasAgent(termId(ws, agentId))) {
+  const id = termId(ws, agentId);
+  if (!agent || agent.enabled === false || !terms.hasAgent(id)) {
     throw new Error(`Start ${agent?.name || agentId} in its pane before sending a prompt.`);
   }
+  const term = terms.terms.get(id);
+  if (term.draft) throw new Error(`Finish or clear the input in the ${agent.name} terminal first.`);
+  if (activity.live.get(id)?.state === 'waiting') throw new Error(`Answer the prompt in the ${agent.name} terminal first.`);
+  return term;
 }
 const agentById = (id) => cfg.agents.find((a) => a.id === id);
 const allowedRoots = () => [workspaceRoot(), ...repos().map((r) => r.path)];
@@ -646,14 +651,22 @@ app.post('/api/terminal/message', wrap(async (req, res) => {
   if (typeof text !== 'string' || !text.trim()) throw new Error('Enter a message.');
   if (term.draft) throw new Error('Finish or clear the input in the terminal first.');
   if (activity.live.get(id)?.state === 'waiting') throw new Error('Answer the prompt in the terminal first.');
-  const paste = await new Promise(resolve => terms.paste(id, text, true, resolve));
-  if (!paste) throw new Error('Send interrupted. Check the terminal before retrying.');
+  const paste = await submitText(id, text);
   if (term.command) {
     noteInput(id);
     noteTyping(term, paste + '\r', false);
   }
   res.json({ ok: true });
 }));
+
+async function submitText(id, text, valid = () => true) {
+  const paste = await new Promise(resolve => {
+    const started = terms.paste(id, text, true, resolve, () => activity.live.get(id)?.state !== 'waiting' && valid());
+    if (!started) resolve(null);
+  });
+  if (!paste) throw new Error('Send interrupted. Check the terminal before retrying.');
+  return paste;
+}
 
 // ---- Review loop
 // An opt-in applies to one exact set of running panes. Never re-arm a
@@ -722,7 +735,7 @@ async function tryAutomatic(job) {
   }
   if (['claude', 'codex'].includes(kindOf(target.originalCommand)) && !await sleepKey(target, cfg)) return;
   if (!unchanged(job) || !idle() || sources.some((s) => s.draft || activity.live.get(s.id)?.state !== 'reviewed')) return;
-  deliverFeedback(ws, { reviewId: request.reviewId, overrides: replies }, true);
+  await deliverFeedback(ws, { reviewId: request.reviewId, overrides: replies }, job);
 }
 
 function checkAutomatic() {
@@ -783,37 +796,49 @@ app.post('/api/loop/review', wrap(async (req, res) => {
   const loop = loopFor(ws);
   if (!loop.dev) throw new Error('Send a message to an agent first.');
   const reviewers = [...new Set(req.body.reviewers || loop.reviewers)].filter((r) => r !== loop.dev);
-  const dev = loop.dev, round = loop.round;
+  const { dev, round, phase } = loop;
+  const previous = currentReview(loop);
   if (!reviewers.length) throw new Error('Pick at least one reviewer');
+  // Verify the whole batch before preparing a diff, then recheck the same
+  // processes after Git finishes. A blocked reviewer must not cause a
+  // partial send or redirect a prompt into a newly restarted pane.
+  const targets = req.body.preview ? [] : reviewers.map(id => requireAgent(ws, id));
   const custom = req.body.custom || '';
   const reviewId = /^[a-f0-9]{8}$/.test(req.body.reviewId) ? req.body.reviewId : randomUUID().slice(0, 8);
   const { prompts, fileCount } = await buildReviewPrompts(cfg, ws.repos, loop, {
     reviewers, custom, reviewId, agentCwd: (id) => agentCwd(agentById(id), ws),
   });
-  if (loop.dev !== dev || loop.round !== round || loop.archived || threads.get(loop.id) !== loop) {
+  if (loop.dev !== dev || loop.round !== round || loop.phase !== phase || currentReview(loop) !== previous ||
+      loop.archived || threads.get(loop.id) !== loop) {
     throw new Error('Thread changed. Request the review again.');
   }
   for (const id of reviewers) prompts[id] = req.body.overrides?.[id] || prompts[id];
   if (req.body.preview) return res.json({ prompts, fileCount, reviewId });
-  for (const id of reviewers) {
-    requireAgent(ws, id);
+  for (const [i, id] of reviewers.entries()) {
+    const term = requireAgent(ws, id);
+    if (targets[i] !== term) throw new Error('Reviewer restarted. Request the review again.');
     const agent = agentById(id);
-    if (terms.terms.get(termId(ws, id)).flags !== roleFlags(agent, 'review')) {
+    if (term.flags !== roleFlags(agent, 'review')) {
       throw new Error(`Restart ${agent.name} to apply its review settings.`);
     }
   }
   const terminalOnly = !cfg.prompts.review.includes('{{review_file}}');
   const old = terminalOnly ? {} : reviewStatus(cfg, loop);
+  const submissions = [];
   for (const id of reviewers) {
     // Remove a stale review file from an earlier attempt at the same round.
     const st = old[id];
     if (st?.ready) fs.rmSync(st.path, { force: true });
-    activity.beginReview(termId(ws, id), reviewId);
-    terms.paste(termId(ws, id), prompts[id], cfg.autoSubmit);
     const term = terms.terms.get(termId(ws, id));
+    activity.beginReview(term.id, reviewId);
+    if (cfg.autoSubmit) {
+      const valid = () => loop.dev === dev && loop.phase === 'reviewing' &&
+        currentReview(loop)?.reviewId === reviewId && loop.reviewers.includes(id);
+      submissions.push(submitText(term.id, prompts[id], valid).then(() => null, () => id));
+    } else terms.paste(term.id, prompts[id], false);
     term.reviewId = reviewId;
     term.reviewMark = term.mark;
-    noteInput(termId(ws, id));
+    noteInput(term.id);
   }
   pendingFeedback.delete(loop.id);
   loop.reviewers = reviewers;
@@ -830,10 +855,15 @@ app.post('/api/loop/review', wrap(async (req, res) => {
     });
   }
   persistLoop(ws);
+  const interrupted = (await Promise.all(submissions)).filter(Boolean);
+  if (interrupted.length) {
+    if (pendingFeedback.get(loop.id)?.request.reviewId === reviewId) pendingFeedback.delete(loop.id);
+    throw new Error('Review send interrupted. Check ' + interrupted.map(id => agentById(id)?.name || id).join(', ') + ' before retrying.');
+  }
   res.json({ ok: true, prompts, fileCount, automatic: pendingFeedback.has(loop.id) });
 }));
 
-function deliverFeedback(ws, body, automatic = false) {
+async function deliverFeedback(ws, body, job) {
   const loop = loopFor(ws);
   if (body.reviewId && (loop.phase !== 'reviewing' || currentReview(loop)?.reviewId !== body.reviewId)) {
     throw new Error('Review changed or already sent.');
@@ -848,10 +878,19 @@ function deliverFeedback(ws, body, automatic = false) {
   if (!used.length && !body.text) throw new Error('No review text yet. Select the reply in the reviewer pane and try again.');
   const text = body.text ?? prompt;
   if (!text.trim()) throw new Error('Review text is empty.');
-  requireAgent(ws, loop.dev);
-  pendingFeedback.delete(loop.id);
-  terms.paste(termId(ws, loop.dev), text, cfg.autoSubmit);
-  noteInput(termId(ws, loop.dev));
+  const target = requireAgent(ws, loop.dev);
+  if (!job) pendingFeedback.delete(loop.id);
+  const { dev, round, phase } = loop;
+  const request = currentReview(loop);
+  if (cfg.autoSubmit) {
+    // The delayed Enter is part of delivery. Keep the round open when the
+    // user edits, changes roles or cancels an automatic handoff mid-paste.
+    await submitText(target.id, text, () => loop.dev === dev && loop.round === round &&
+      loop.phase === phase && currentReview(loop) === request && (!job || pendingFeedback.get(loop.id) === job));
+  } else terms.paste(target.id, text, false);
+  if (job) pendingFeedback.delete(loop.id);
+  noteInput(target.id);
+  const automatic = !!job;
   loop.history.push({ round: loop.round, kind: 'feedback', automatic, to: [loop.dev], from: used, custom: body.custom || '', at: Date.now() });
   loop.round += 1;
   loop.phase = 'fixing';
@@ -859,7 +898,7 @@ function deliverFeedback(ws, body, automatic = false) {
   return { ok: true, prompt: text };
 }
 
-app.post('/api/loop/feedback', wrap((req, res) => res.json(deliverFeedback(wsOf(req), req.body))));
+app.post('/api/loop/feedback', wrap(async (req, res) => res.json(await deliverFeedback(wsOf(req), req.body))));
 
 // ---- Recurring commands and independent agent runs
 const scheduler = new Scheduler({
@@ -1005,7 +1044,7 @@ async function trimAgents() {
   if (cleaning) return;
   cleaning = true;
   try {
-    await hibernate({ terms, threads, activity, cfg, sleep(t, thread, key) {
+    await hibernate({ terms, threads, activity, cfg, pendingFeedback, sleep(t, thread, key) {
       if (!terms.kill(t.id, true)) return;
       if (key !== 'unused') {
         (thread.sleeping ||= {})[parseTermId(t.id).agentId] = key;
@@ -1081,8 +1120,7 @@ wss.on('connection', (ws) => {
         if (msg.instance && msg.instance !== term.instance) break;
         if (msg.binary) { terms.write(msg.id, msg.data, true); break; }
         const waiting = activity.live.get(msg.id)?.state === 'waiting';
-        terms.write(msg.id, msg.data, false, waiting);
-        if (msg.data.includes('\r')) noteInput(msg.id);
+        if (terms.write(msg.id, msg.data, false, waiting)) noteInput(msg.id);
         noteTyping(term, msg.data, waiting);
         break;
       }

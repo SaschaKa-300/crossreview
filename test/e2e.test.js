@@ -216,6 +216,11 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
     sock.send(JSON.stringify({ type: 'attach', start: true, id: checker, cols: 120, rows: 30 }));
     await until(() => reviewOut.includes('FAKE READY'), 30000, 'reviewer start');
     const loop = (action) => `/api/loop/${action}?t=${thread.id}`;
+    sock.send(JSON.stringify({ type: 'input', id: checker, data: 'unfinished review' }));
+    await until(() => reviewOut.includes('unfinished review'), 5000, 'reviewer draft');
+    await assert.rejects(api('POST', loop('review'), { reviewers: ['check'] }), /clear the input in the Checker/);
+    sock.send(JSON.stringify({ type: 'input', id: checker, data: '\r' }));
+    await until(() => reviewOut.includes('you said: unfinished review'), 5000, 'draft submitted');
     await api('POST', loop('review'), { reviewers: ['check'] });
     const expected = 'First finding.\n\nSecond finding.\n\nLast paragraph.';
     if (IS_WIN) {
@@ -244,6 +249,22 @@ test('chat, auto-name, diff, commit and terminal review with fake agents', { tim
       const x = JSON.parse(m);
       if (x.id === id && x.type === 'output') devOut += x.data;
     });
+    sock.send(JSON.stringify({ type: 'input', id, data: 'pending developer draft' }));
+    await until(() => devOut.includes('pending developer draft'), 5000, 'developer draft');
+    await assert.rejects(api('POST', loop('feedback'), {}), /clear the input in the Fake/);
+    sock.send(JSON.stringify({ type: 'input', id, data: '\r' }));
+    await until(() => devOut.includes('you said: pending developer draft'), 5000, 'draft submitted');
+    // Cancel between paste and Enter. No phantom delivery or lost review.
+    const interrupt = data => {
+      const m = JSON.parse(data);
+      if (m.id !== id || m.type !== 'mark') return;
+      sock.off('message', interrupt);
+      sock.send(JSON.stringify({ type: 'input', id, data: '\x15' }));
+    };
+    sock.on('message', interrupt);
+    await assert.rejects(api('POST', loop('feedback'), { text: 'cancel delivery' }), /interrupted/);
+    assert.equal((await api('GET', '/api/threads/' + thread.id)).round, 1);
+    assert.ok(await ready());
     await api('POST', loop('feedback'), {});
     await until(() => /First finding\.[\s\S]*Second finding\.[\s\S]*Last paragraph\./.test(devOut), 15000, 'all findings in developer pane');
     assert.ok(!await ready());

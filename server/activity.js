@@ -5,7 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 
 // PTYs have no portable busy flag. Only consider fresh output, never replayed scrollback.
-const prompt = /(?:do you want to (?:allow|proceed|run|make|trust|continue)|would you like to (?:run|allow|proceed)|allow (?:this|once)|requires? (?:your )?(?:permission|approval)|waiting for (?:your )?(?:input|approval)|press enter to (?:confirm|continue)|\[y\/n\]|\(y\/n\))/i;
+// A reply quoting a prompt in prose or inline code isn't itself a request.
+const prompt = /(?<!["'‘“`])(?:do you want to (?:allow|proceed|run|make|trust|continue)|would you like to (?:run|allow|proceed)|allow (?:this|once)|requires? (?:your )?(?:permission|approval)|waiting for (?:your )?(?:input|approval)|press enter to (?:confirm|continue)|\[y\/n\]|\(y\/n\))/i;
 const answerLimit = 100000;
 
 // Keep small PTY writes cheap. A quoted prompt or a partial marker should

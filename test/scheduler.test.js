@@ -4,6 +4,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { Scheduler, previewCron } from '../server/scheduler.js';
+import { JobRunner } from '../server/jobs.js';
+
+test('job history never evicts a running job to make room for completed jobs', async () => {
+  const jobs = new JobRunner(() => {});
+  jobs.jobs.set('long', { id: 'long', status: 'running' });
+  for (let i = 0; i < 20; i++) jobs.jobs.set(String(i), { id: String(i), status: 'ok' });
+  await new Promise(resolve => jobs.run({ title: 'short', command: 'exit 0', cwd: os.tmpdir(), onFinish: resolve }));
+  assert.equal(jobs.list().length, 21);
+  assert.equal(jobs.list()[0].id, 'long');
+  assert.equal(jobs.jobs.has('0'), false);
+  assert.equal(jobs.list().at(-1).status, 'ok');
+});
 
 function setup() {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'cr-cron-'));

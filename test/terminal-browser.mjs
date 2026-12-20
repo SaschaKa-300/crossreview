@@ -6,6 +6,51 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { browserProject } from './browser-fixture.mjs';
 
+test('a late review response preserves the next thread’s instructions', { timeout: 60000 }, async t => {
+  const command = '"' + process.execPath + '" "' + fileURLToPath(new URL('fixtures/fake-agent.mjs', import.meta.url)) + '"';
+  const { browser, createThread, repo, url } = await browserProject(t, [
+    { id: 'dev', name: 'Developer', command }, { id: 'check', name: 'Reviewer', command: command + ' --reviewer' },
+  ]);
+  const first = await createThread('First');
+  const second = await createThread('Second');
+  for (const thread of [first, second]) {
+    const r = await fetch(url + '/api/threads/' + thread.id, { method: 'PATCH',
+      headers: { 'X-Workbench': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dev: 'dev', reviewers: ['check'] }) });
+    assert.ok(r.ok);
+  }
+  const page = await browser.newPage({ viewport: { width: 1400, height: 800 } });
+  await page.addInitScript(({ repo, id }) => {
+    localStorage.setItem('aw.repo', repo);
+    localStorage.setItem('aw.thread.' + repo, id);
+    const get = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await get(...args);
+      if (String(args[0]).startsWith('/api/loop/review?')) {
+        await new Promise(resolve => { window.releaseReview = resolve; });
+      }
+      return response;
+    };
+  }, { repo, id: first.id });
+  await page.goto(url);
+  await page.waitForFunction(() => [...document.querySelectorAll('.xterm-rows')].filter(el => el.textContent.includes('FAKE')).length === 2);
+  const box = page.locator('#custom-line');
+  await box.fill('Check the first change');
+  await page.locator('#btn-review').click();
+  await page.waitForFunction(() => !!window.releaseReview);
+  await page.locator('.ttab').filter({ hasText: 'Second' }).click();
+  await page.locator('.ttab.on').filter({ hasText: 'Second' }).waitFor();
+  await box.fill('Keep this instruction');
+  await page.evaluate(() => window.releaseReview());
+  await page.waitForFunction(() => document.querySelector('#custom-line').value === 'Keep this instruction');
+  await page.locator('.ttab').filter({ hasText: 'First' }).click();
+  await page.locator('.ttab.on').filter({ hasText: 'First' }).waitFor();
+  assert.equal(await box.inputValue(), '');
+  await page.locator('.ttab').filter({ hasText: 'Second' }).click();
+  await page.locator('.ttab.on').filter({ hasText: 'Second' }).waitFor();
+  assert.equal(await box.inputValue(), 'Keep this instruction');
+});
+
 test('live terminal survives delayed thread switches, reload, scrolling and resizing', { timeout: 90000 }, async t => {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const command = '"' + process.execPath + '" "' + path.join(root, 'test/fixtures/terminal-stream.mjs') + '"';

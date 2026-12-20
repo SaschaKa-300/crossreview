@@ -278,24 +278,29 @@ export class TerminalManager {
         if (/^\x1b\[M[\x20-\xff][\x21-\xff]{2}$/.test(data)) t.proc.write(Buffer.from(data, 'latin1'));
         return;
       }
+      // xterm sends a bracketed paste as one input event. The carriage
+      // returns inside it and Alt+Enter are editable line breaks.
+      const multiline = data === '\x1b\r' || (data.startsWith('\x1b[200~') && data.endsWith('\x1b[201~'));
       // Terminal replies, focus reports and mouse scrolling aren't drafts.
       if (!/^(?:\x1b\[(?:[IO]|[?>]?[\d;]*(?:[Rc]|\$y)|0n|[468];\d+;\d+t|<\d+;\d+;\d+[Mm])|\x1b\](?:10|11|12);rgb:[\da-f/]+(?:\x07|\x1b\\))+$/i.test(data)) {
         t.edit = (t.edit || 0) + 1;
-        if (/[\r\x03\x15]$/.test(data) && data !== '\x1b\r') {
+        t.lastKey = Date.now();
+        if (!multiline && /[\r\x03\x15]$/.test(data)) {
           t.draft = false;
-          t.lastInput = Date.now();
-        } else if (!controlKeys.test(data)) {
+          t.lastInput = t.lastKey;
+        } else if (multiline || !controlKeys.test(data)) {
           if (!(waiting && /^[yn]$/i.test(data))) t.draft = true;
-          t.lastInput = Date.now();
+          t.lastInput = t.lastKey;
         }
-        if (t.command) this.signal(id, 'input', data);
+        if (t.command && !multiline) this.signal(id, 'input', data);
       }
       t.proc.write(data);
+      return !multiline && data.includes('\r');
     }
   }
 
   /** Paste text the way a terminal does (bracketed paste) and optionally press Enter. */
-  paste(id, text, submit, onSubmitted) {
+  paste(id, text, submit, onSubmitted, canSubmit) {
     const t = this.terms.get(id);
     if (!t || t.exited) return false;
     const clean = text.replace(/\r\n/g, '\n').replace(/\x1b\[20[01]~/g, '');
@@ -315,9 +320,17 @@ export class TerminalManager {
       // TUIs need a moment to absorb a large paste before Enter is treated as "send".
       const delay = Math.min(1500, 250 + clean.length / 20);
       setTimeout(() => {
-        const current = this.terms.get(id) === t && !t.exited && t.edit === edit;
-        if (current) this.write(id, '\r');
-        onSubmitted?.(current ? paste : null);
+        let sent = false;
+        try {
+          if (this.terms.get(id) === t && !t.exited && t.edit === edit && (!canSubmit || canSubmit())) {
+            sent = this.write(id, '\r');
+          }
+        } catch {
+          // A PTY can close before its exit event arrives. This timer runs
+          // outside the HTTP handler, so report an interrupted send here.
+          t.draft = true;
+        }
+        onSubmitted?.(sent ? paste : null);
       }, delay);
     }
     return true;

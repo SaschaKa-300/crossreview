@@ -42,9 +42,10 @@ export class JobRunner {
       job.ended = Date.now();
       this.broadcast({ type: 'job', job: { ...job } });
       onFinish?.(job);
-      // Keep the last 20 jobs.
-      const ids = [...this.jobs.keys()];
-      for (const old of ids.slice(0, Math.max(0, ids.length - 20))) this.jobs.delete(old);
+      // A long-running job can outlive many short scheduled commands.
+      // Keep every live process visible after a reload.
+      const finished = this.list().filter(j => j.status !== 'running');
+      for (const old of finished.slice(0, -20)) this.jobs.delete(old.id);
     };
     next(0);
     return job;

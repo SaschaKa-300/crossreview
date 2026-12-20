@@ -24,6 +24,10 @@ export function submittedPrompt(term, data, waiting) {
     return;
   }
   let draft = term.firstDraft || '';
+  if (data === '\x1b\r') {
+    term.firstDraft = (draft + '\n').slice(0, 6000);
+    return;
+  }
   for (const part of data.split(/(\x1b\[20[01]~)/)) {
     if (part === '\x1b[200~') { term.inPaste = true; continue; }
     if (part === '\x1b[201~') { term.inPaste = false; continue; }

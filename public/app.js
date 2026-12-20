@@ -255,6 +255,7 @@ function connect() {
       case 'thread-deleted':
         forgetPanes(msg.id);
         forgetDrafts(msg.id);
+        drafts.delete(msg.id);
         S.threads = S.threads.filter((t) => t.id !== msg.id);
         if (msg.id === S.thread) { S.thread = null; if (S.threads[0]) selectThread(S.threads[0].id); else newThread(); }
         else renderThreadTabs();
@@ -1204,7 +1205,7 @@ function modal({ title, body, actions }) {
       onclick: async () => {
         if (busy) return;
         busy = true;
-        try { if ((await a.onClick?.()) !== false) close(); } catch (e) { toast(e.message, 'err'); } finally { busy = false; }
+        try { if ((await a.onClick?.()) !== false && card.contains(foot)) close(); } catch (e) { toast(e.message, 'err'); } finally { busy = false; }
       },
     }, a.label));
   }
@@ -1357,18 +1358,33 @@ async function requestReview() {
       body.unshift(h('div', { class: 'empty', style: { padding: 0 } }, `${fileCount} changed file(s) in scope.`));
       modal({
         title: `Request review · round ${L.round}`, body,
-        actions: [{ label: 'Cancel' }, { label: keyLabel('Send ⌘↵'), class: 'primary', onClick: () => doReview(reviewers, custom, Object.fromEntries(reviewers.map((id) => [id, areas[id].value])), reviewId) }],
+        actions: [{ label: 'Cancel' }, { label: keyLabel('Send ⌘↵'), class: 'primary', onClick: () => doReview(L, reviewers, custom, Object.fromEntries(reviewers.map((id) => [id, areas[id].value])), reviewId) }],
       });
     } else {
-      await doReview(reviewers, custom);
+      await doReview(L, reviewers, custom);
     }
   } catch (e) { toast(e.message, 'err'); }
 }
 
-async function doReview(reviewers, custom, overrides, reviewId) {
+// A send can finish after a thread switch or while the next instruction
+// is already being typed. Clear only the draft that was actually sent.
+function clearInstruction(thread, sent) {
+  if (S.thread === thread) {
+    const box = $('#custom-line');
+    if (box.value.trim() === sent) box.value = '';
+  }
+  if (drafts.get(thread)?.trim() === sent) drafts.delete(thread);
+}
+
+async function doReview(L, reviewers, custom, overrides, reviewId) {
+  if (S.thread !== L.id || S.loop.round !== L.round || S.loop.dev !== L.dev ||
+      currentReview(S.loop)?.reviewId !== currentReview(L)?.reviewId) {
+    throw new Error('Review changed. Open the preview again.');
+  }
   const autoFeedback = !!S.loop.autoFeedback && !$('#preview-toggle').checked;
   const r = await api('POST', '/api/loop/review', { reviewers, custom, overrides, reviewId, autoFeedback });
-  $('#custom-line').value = '';
+  clearInstruction(L.id, custom);
+  if (S.thread !== L.id) return;
   if (autoFeedback && !r.automatic) return toast('Review requested. Send feedback manually this round.');
   toast(`Review requested from ${reviewers.map(agentName).join(' & ')} (${r.fileCount} files).`, 'ok');
 }
@@ -1386,6 +1402,9 @@ async function sendFeedback({ only, forcePreview = false } = {}) {
     const url = '/api/loop/reviews?output=1' + (only ? '&agent=' + encodeURIComponent(only) : '');
     const st = await api('GET', url);
     if (S.thread !== L.id) return;
+    if (S.loop.dev !== L.dev || S.loop.round !== L.round || currentReview(L)?.reviewId !== currentReview(S.loop)?.reviewId) {
+      throw new Error('Review changed. Open the preview again.');
+    }
     for (const id of reviewers) {
       const pane = S.panes[id];
       const selection = pane?.term.getSelection().trim();
@@ -1458,9 +1477,10 @@ async function sendFeedback({ only, forcePreview = false } = {}) {
 }
 
 async function doFeedback(args) {
+  const { id, dev } = S.loop;
   await api('POST', '/api/loop/feedback', args);
-  $('#custom-line').value = '';
-  toast(`Reviews sent to ${agentName(S.loop.dev)}.`, 'ok');
+  clearInstruction(id, args.custom);
+  if (S.thread === id) toast(`Reviews sent to ${agentName(dev)}.`, 'ok');
 }
 
 function roundDialog() {
@@ -1798,7 +1818,7 @@ function settingsDialog() {
         h('label', { class: 'check' }, 'Terminal font size', fontSize),
         S.windows && h('label', { class: 'check' }, openAsTab, 'Open in a browser tab on next launch'),
         h('label', { class: 'check' }, onDemand, 'Start only one agent in new threads'),
-        h('label', { class: 'check', title: 'Applies to idle agents that can safely resume. Low memory can put them to sleep sooner.' }, 'Idle background agents', idleLimit),
+        h('label', { class: 'check', title: 'Applies to idle agents that can safely resume.' }, 'Idle background agents', idleLimit),
         h('label', { class: 'check' }, 'Sleep after', idleDelay, 'min'),
         h('label', { class: 'check' }, autoSubmit, 'Press Enter after pasting prompts'),
         h('label', { class: 'check' }, 'Inline diffs up to', inlineMax, 'lines')),

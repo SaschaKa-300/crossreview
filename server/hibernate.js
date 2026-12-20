@@ -69,14 +69,15 @@ function candidate(t, thread, state, now) {
   if (thread.phase === 'reviewing' && thread.reviewers.includes(t.id.split('|')[1])) return false;
   if (!['idle', 'ready', 'reviewed'].includes(state)) return false;
   const grace = t.lastInput || t.resumed ? 10000 : 3000;
-  return now - Math.max(t.lastOutput, t.lastInput || 0, t.detachedAt || 0) >= grace;
+  return now - Math.max(t.lastOutput, t.lastInput || 0, t.lastKey || 0, t.detachedAt || 0) >= grace;
 }
 
 // Recheck after each asynchronous file read. A new keystroke, client or
 // permission request takes priority over cleanup, even under memory pressure.
-export async function hibernate({ terms, threads, activity, cfg, sleep, now = Date.now(), pressure = lowMemory(), keyFor = sleepKey }) {
+export async function hibernate({ terms, threads, activity, cfg, sleep, pendingFeedback, now = Date.now(), pressure = lowMemory(), keyFor = sleepKey }) {
   const options = [];
-  const eligible = (t, thread) => terms.terms.get(t.id) === t && candidate(t, thread, activity.live.get(t.id)?.state, now);
+  const eligible = (t, thread) => terms.terms.get(t.id) === t &&
+    pendingFeedback?.get(t.id.split('|')[0])?.target !== t && candidate(t, thread, activity.live.get(t.id)?.state, now);
   for (const t of terms.terms.values()) {
     const thread = threads.get(t.id.split('|')[0]);
     if (eligible(t, thread)) options.push({ t, thread });

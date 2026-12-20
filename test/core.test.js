@@ -314,6 +314,8 @@ test('inbox survives reload, recognizes split prompts and deduplicates reviews',
   assert.equal(a.snapshot().states[id], 'working');
   a.tick(6000);
   assert.equal(a.snapshot().states[id], 'ready');
+  a.signal(id, 'output', 'The CLI printed “Do you want to proceed?” and `(y/n)`.\n');
+  assert.equal(a.events.length, 0);
   a.signal(id, 'output', '\x1b[34mDo you want to ');
   a.signal(id, 'output', 'proceed?\x1b[0m');
   a.signal(id, 'output', ' [y/n]');
@@ -561,6 +563,9 @@ test('hibernation protects active clients, pending approvals, drafts, busy and a
   make('approval', 'waiting', 'complete');
   make('busy', 'working', 'complete');
   make('review', 'ready', 'reviewing');
+  make('handoff', 'ready', 'reviewing');
+  threads.get('handoff').reviewers = ['other'];
+  const pending = new Map([['handoff', { target: terms.terms.get('handoff|dev') }]]);
   make('recent', 'ready', undefined, false, { lastInput: 29999 });
   make('draft', 'ready', 'complete', false, { draft: true });
   make('shell', 'idle', undefined, false, { command: '' });
@@ -569,7 +574,7 @@ test('hibernation protects active clients, pending approvals, drafts, busy and a
   make('done', 'ready', 'complete', true);
   const slept = [];
   const run = (now, pressure) => hibernate({
-    terms, activity, threads, cfg: { maxIdleAgents: 1, hibernateMinutes: 1 }, now, pressure,
+    terms, activity, threads, pendingFeedback: pending, cfg: { maxIdleAgents: 1, hibernateMinutes: 1 }, now, pressure,
     keyFor: async (t) => {
       if (t.id === 'uncertain|dev') return;
       if (t.id === 'race|dev') t.clients.add(1);
@@ -584,6 +589,9 @@ test('hibernation protects active clients, pending approvals, drafts, busy and a
   assert.deepEqual(slept, ['older|dev', 'done|dev']);
   await run(31000, true);
   assert.deepEqual(slept, ['older|dev', 'done|dev', 'newer|dev']);
+  pending.clear();
+  await run(32000, true);
+  assert.equal(slept.at(-1), 'handoff|dev');
   await run(110000, false);
   assert.equal(slept.at(-1), 'recent|dev');
 });
@@ -650,6 +658,27 @@ test('navigation and mode keys cannot create a draft or discard existing text', 
   }
 });
 
+test('pasting multiline input and inserting a line break do not submit a task', async () => {
+  const { TerminalManager } = await import('../server/pty.js');
+  const { Activity } = await import('../server/activity.js');
+  const { submittedPrompt } = await import('../server/roles.js');
+  const activity = new Activity(path.join(home, 'paste.json'), () => {}, {});
+  const terms = new TerminalManager((...args) => activity.signal(...args));
+  clearInterval(terms.flusher);
+  const pane = { command: 'claude', proc: { write() {} } };
+  terms.terms.set('tab', pane);
+  activity.signal('tab', 'start');
+  for (const data of ['\x1b[200~a\rb\x1b[201~', '\x1b\r', 'c']) {
+    assert.ok(!terms.write('tab', data));
+    assert.equal(submittedPrompt(pane, data), undefined);
+    assert.equal(activity.live.get('tab').state, 'idle');
+    assert.ok(pane.draft);
+  }
+  assert.ok(terms.write('tab', '\r'));
+  assert.equal(submittedPrompt(pane, '\r'), 'a\rb\nc');
+  assert.equal(activity.live.get('tab').state, 'working');
+});
+
 test('plain shell commands only get paste markers when the shell requests them', async () => {
   const { TerminalManager, trackShellPaste } = await import('../server/pty.js');
   const terms = new TerminalManager(), writes = [];
@@ -685,6 +714,9 @@ test('message submissions preserve multiline text and cancel delayed Enter on ed
   const stale = submit('before restart');
   terms.terms.set(id, pane());
   assert.equal(await stale, null);
+  const closed = submit('closed before Enter');
+  terms.terms.get(id).proc.write = () => { throw new Error('closed'); };
+  assert.equal(await closed, null);
   assert.equal(writes.filter(data => data === '\r').length, 1);
 });
 
